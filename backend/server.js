@@ -15,9 +15,15 @@ const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const crypto = require('crypto');
 const pool = require('./db');
+const { createAllowlist } = require('./paddle-ips');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+
+// Only accept webhooks from Paddle's published IPs (fetched at runtime from
+// GET https://api.paddle.com/ips, refreshed periodically). See paddle-ips.js.
+const paddleIpAllowlist = createAllowlist();
+app.locals.paddleIpAllowlist = paddleIpAllowlist;
 
 // Behind Fly's proxy (and most PaaS load balancers): trust the first hop so
 // req.ip / rate-limiting see the real client address, not the proxy's.
@@ -113,6 +119,26 @@ function generateLicenseKey(transactionId) {
     const hash = crypto.createHash('sha256').update(transactionId).digest('hex');
     const parts = hash.substring(0, 16).match(/.{1,4}/g);
     return `CLIPSO-${parts.join('-').toUpperCase()}`;
+}
+
+// Days a subscription license stays valid past its paid period, so a renewal
+// that lands a little after the period ends doesn't lock the customer out.
+const SUBSCRIPTION_GRACE_DAYS = parseInt(process.env.SUBSCRIPTION_GRACE_DAYS || '3', 10);
+
+/**
+ * Expiry for a subscription license: the end of the billing period Paddle
+ * says this transaction pays for, plus a grace window. Falls back to one
+ * interval from now if the payload has no billing_period.
+ */
+function subscriptionExpiry(data, billingCycle) {
+    const grace = SUBSCRIPTION_GRACE_DAYS * 24 * 60 * 60 * 1000;
+    const endsAt = data.billing_period?.ends_at ? new Date(data.billing_period.ends_at) : null;
+    if (endsAt && !Number.isNaN(endsAt.getTime())) {
+        return new Date(endsAt.getTime() + grace);
+    }
+    const days = { day: 1, week: 7, month: 31, year: 366 }[billingCycle?.interval] || 366;
+    const frequency = billingCycle?.frequency || 1;
+    return new Date(Date.now() + days * frequency * 24 * 60 * 60 * 1000 + grace);
 }
 
 /**
@@ -566,7 +592,7 @@ app.get('/api/licenses/:license_key', requireAdmin, async (req, res) => {
  * Paddle webhook handler
  * POST /webhook/paddle
  */
-app.post('/webhook/paddle', async (req, res) => {
+app.post('/webhook/paddle', (req, res, next) => paddleIpAllowlist.middleware(req, res, next), async (req, res) => {
     // req.body is a Buffer here (express.raw was mounted on this path).
     if (!verifyPaddleSignature(req.body, req.headers['paddle-signature'])) {
         console.error('Invalid webhook signature');
@@ -631,6 +657,8 @@ app.post('/webhook/paddle', async (req, res) => {
                 await handleSubscriptionActivated(client, event);
                 break;
 
+            // Paddle Billing spells it "canceled". Keep the old spelling too.
+            case 'subscription.canceled':
             case 'subscription.cancelled':
                 await handleSubscriptionCancelled(client, event);
                 break;
@@ -696,12 +724,35 @@ async function handleTransactionCompleted(client, event) {
     let expiresAt = null;
 
     if (billingCycle) {
-        if (billingCycle.frequency === 1 && billingCycle.interval === 'year') {
+        if (billingCycle.interval === 'year') {
             licenseType = 'annual';
-            expiresAt = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000); // 1 year from now
-        } else if (billingCycle.frequency === 1 && billingCycle.interval === 'month') {
+        } else if (billingCycle.interval === 'month') {
             licenseType = 'monthly';
-            expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 days from now
+        }
+        expiresAt = subscriptionExpiry(data, billingCycle);
+    }
+
+    // Subscription renewal: Paddle creates a new transaction every billing
+    // period. Extend the license the customer already has instead of minting
+    // a second key they never receive.
+    if (data.subscription_id) {
+        const existing = await client.query(
+            `SELECT id, license_key FROM licenses
+             WHERE paddle_subscription_id = $1 AND transaction_id <> $2
+             ORDER BY created_at ASC LIMIT 1`,
+            [data.subscription_id, transactionId]
+        );
+        if (existing.rows.length > 0) {
+            await client.query(
+                `UPDATE licenses
+                 SET status = 'active',
+                     expires_at = GREATEST(COALESCE(expires_at, $1::timestamptz), $1::timestamptz),
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = $2`,
+                [expiresAt, existing.rows[0].id]
+            );
+            console.log(`License ${existing.rows[0].license_key} renewed until ${expiresAt?.toISOString?.() || expiresAt} (transaction ${transactionId})`);
+            return;
         }
     }
 
@@ -741,10 +792,16 @@ async function handleTransactionUpdated(client, event) {
     const data = event.data;
     const transactionId = data.id;
 
-    // Update license status based on transaction status
+    // Paddle doesn't guarantee delivery order, so an older update (status
+    // "paid", "billed", ...) can arrive after transaction.completed. Only a
+    // completed status changes anything here; other statuses would wrongly
+    // switch an active license off. Lifecycle changes come from the
+    // subscription.* events instead.
+    if (data.status !== 'completed') return;
+
     await client.query(
-        'UPDATE licenses SET status = $1, updated_at = CURRENT_TIMESTAMP WHERE transaction_id = $2',
-        [data.status === 'completed' ? 'active' : data.status, transactionId]
+        "UPDATE licenses SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE transaction_id = $1",
+        [transactionId]
     );
 }
 
@@ -816,6 +873,9 @@ app.use((err, req, res, next) => {
 // Only bind a port when run directly (`node server.js`). Under Jest the app is
 // imported and driven via supertest without a live socket.
 if (require.main === module) {
+    // Warm the Paddle IP allowlist so the first webhook doesn't wait on it.
+    paddleIpAllowlist.refresh();
+
     const server = app.listen(PORT, () => {
         console.log(`🚀 Clipso License Server running on port ${PORT}`);
         console.log(`📝 Environment: ${process.env.NODE_ENV || 'development'}`);
@@ -835,3 +895,4 @@ if (require.main === module) {
 }
 
 module.exports = app; // For testing
+module.exports.subscriptionExpiry = subscriptionExpiry;
