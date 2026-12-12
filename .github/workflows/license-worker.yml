@@ -1,0 +1,43 @@
+name: License Worker
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - 'license-worker/**'
+      - '.github/workflows/license-worker.yml'
+  pull_request:
+    paths:
+      - 'license-worker/**'
+      - '.github/workflows/license-worker.yml'
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Tests + Wrangler build check
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: license-worker
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: license-worker/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Tests (D1 schema on SQLite)
+        run: npm test
+
+      - name: Apply migrations to a local D1
+        run: npx wrangler d1 migrations apply clipso-licenses --local
+
+      - name: Bundle check (no deploy)
+        run: npx wrangler deploy --dry-run --outdir dist

@@ -1,0 +1,46 @@
+# Clipso license server on Cloudflare Workers + D1.
+# Replaces backend/ (Express + PostgreSQL); same API, same responses.
+# Setup: see README.md in this folder.
+
+name = "clipso-license"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# api.clipso.app needs clipso.app to be a zone in this Cloudflare account.
+# Uncomment once it is (README.md, "Custom domain").
+# routes = [
+#   { pattern = "api.clipso.app", custom_domain = true }
+# ]
+
+[vars]
+PADDLE_ENVIRONMENT = "live"          # live | sandbox | both
+PADDLE_WEBHOOK_IP_ALLOWLIST = "on"   # on | off
+SUBSCRIPTION_GRACE_DAYS = "3"
+# License emails (Resend). Both this and the RESEND_API_KEY secret must be set.
+# LICENSE_EMAIL_FROM = "Clipso <licenses@clipso.app>"
+# LICENSE_EMAIL_REPLY_TO = "support@clipso.app"
+
+# Secrets (not in this file):
+#   npx wrangler secret put PADDLE_WEBHOOK_SECRET
+#   npx wrangler secret put ADMIN_TOKEN
+#   npx wrangler secret put RESEND_API_KEY   (optional, for license emails)
+
+[[d1_databases]]
+binding = "DB"
+database_name = "clipso-licenses"
+database_id = "REPLACE_WITH_ID_FROM_wrangler_d1_create"
+migrations_dir = "migrations"
+
+# Brute-force guard for the license endpoints: 20 calls per minute per client
+# IP, per Cloudflare location (approximate by design).
+[[ratelimits]]
+name = "LICENSE_LIMITER"
+namespace_id = "4101"
+
+  [ratelimits.simple]
+  limit = 20
+  period = 60
+
+[observability]
+enabled = true

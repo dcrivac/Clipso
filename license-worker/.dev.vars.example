@@ -1,0 +1,8 @@
+# Copy to .dev.vars for `npm run dev` (never commit .dev.vars).
+PADDLE_WEBHOOK_SECRET=pdl_ntfset_...
+ADMIN_TOKEN=change-me
+# Local dev can't receive real Paddle traffic; turn the IP check off here only.
+PADDLE_WEBHOOK_IP_ALLOWLIST=off
+# Optional: license emails through Resend
+# RESEND_API_KEY=re_...
+# LICENSE_EMAIL_FROM=Clipso <licenses@clipso.app>

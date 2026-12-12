@@ -42,3 +42,8 @@ config.local.swift
 PADDLE_CREDENTIALS.md
 Info-*.plist
 *-Secrets.plist
+
+# Cloudflare Worker local state and secrets
+license-worker/.wrangler/
+license-worker/.dev.vars
+license-worker/dist/

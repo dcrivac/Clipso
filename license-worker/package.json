@@ -1,0 +1,20 @@
+{
+  "name": "clipso-license-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Clipso license server on Cloudflare Workers + D1",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "migrate:local": "wrangler d1 migrations apply clipso-licenses --local",
+    "migrate:remote": "wrangler d1 migrations apply clipso-licenses --remote",
+    "test": "node --no-warnings --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=22.5"
+  },
+  "devDependencies": {
+    "wrangler": "^4.173.1"
+  }
+}

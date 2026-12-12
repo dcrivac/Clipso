@@ -1,3 +1,5 @@
+> **Superseded:** the license server now lives in `../license-worker/` (Cloudflare Workers + D1) with the same API. This Express + PostgreSQL version was never deployed and is kept for reference.
+
 # Clipso License Validation Server
 
 Backend API for validating Clipso Pro licenses with Paddle Billing integration.
