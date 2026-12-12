@@ -29,7 +29,7 @@ SUBSCRIPTION_GRACE_DAYS = "3"
 [[d1_databases]]
 binding = "DB"
 database_name = "clipso-licenses"
-database_id = "REPLACE_WITH_ID_FROM_wrangler_d1_create"
+database_id = "d98d0d52-c153-4d38-8615-2018149152ff"
 migrations_dir = "migrations"
 
 # Brute-force guard for the license endpoints: 20 calls per minute per client
