@@ -14,7 +14,7 @@ The repository holds three separate deliverables:
 | Deliverable | Location | Runtime |
 |---|---|---|
 | macOS app | `AI/`, `Core/`, `Managers/`, `Models/`, `Views/`, `Utilities/`, `ClipsoApp.swift` | Swift 5, macOS 13.0+ |
-| License server | `backend/` | Node.js + Express + PostgreSQL |
+| License server | `license-worker/` (deployed target); `backend/` is the older Express + PostgreSQL version, kept for reference | Cloudflare Workers + D1 |
 | Marketing site | `website/` (source), `docs/` (GitHub Pages deploy) | Static HTML/CSS/JS |
 
 Product identity: bundle `com.crivac.clipso`, scheme and product name `Clipso`, current
@@ -90,7 +90,18 @@ xcodebuild build \
 `scripts/README.md` documents each script. Release mechanics and signing live in
 `RELEASE_PROCESS.md`, `CODE_SIGNING_GUIDE.md`, and `DEPLOYMENT_GUIDE.md`.
 
-### Backend
+### License server (Cloudflare Worker)
+
+```bash
+cd license-worker
+npm ci
+npm test         # node:test against the D1 schema on SQLite
+npm run dev      # wrangler dev
+```
+
+Setup, custom domain and Paddle webhook steps are in `license-worker/README.md`.
+
+### Backend (older Express version, not deployed)
 
 ```bash
 cd backend
