@@ -52,8 +52,10 @@
                 <p>No price specified. Please return to the app and try again.</p>
             `;
         } else {
-            // Initialize Paddle with production token
-            Paddle.Setup({
+            // Initialize Paddle.js with the live client-side token.
+            // Paddle.Setup() is deprecated; Paddle.Initialize() replaces it.
+            // No Paddle.Environment.set() call: live is the default.
+            Paddle.Initialize({
                 token: 'live_fc98babc1d8bb9e39a3482fd2bc',
 
                 eventCallback: function(data) {

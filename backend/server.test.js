@@ -181,3 +181,21 @@ describe('Integration: activation lifecycle (DB)', () => {
         expect(res.body.license).toMatchObject({ license_key: key, email: 'itest@example.com' });
     });
 });
+
+describe('Subscription expiry (no DB)', () => {
+    const { subscriptionExpiry } = require('./server');
+    const DAY = 24 * 60 * 60 * 1000;
+
+    it('uses the billing period end from Paddle plus a 3-day grace', () => {
+        const ends = '2027-12-12T00:00:00Z';
+        const got = subscriptionExpiry({ billing_period: { ends_at: ends } }, { interval: 'year', frequency: 1 });
+        expect(got.getTime()).toBe(new Date(ends).getTime() + 3 * DAY);
+    });
+
+    it('falls back to one interval from now when no billing period is sent', () => {
+        const before = Date.now();
+        const got = subscriptionExpiry({}, { interval: 'month', frequency: 1 });
+        expect(got.getTime()).toBeGreaterThanOrEqual(before + 31 * DAY);
+        expect(got.getTime()).toBeLessThan(before + 35 * DAY);
+    });
+});
