@@ -15,16 +15,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Test on supported macOS versions (macos-13 runner was retired by
-        # GitHub in Dec 2025 and hangs indefinitely waiting for a runner)
-        os: [macos-14, macos-latest]
+        # Only macos-latest: GitHub retired the macos-13 runner (Dec 2025) and
+        # now rejects macos-14 ("configuration 'macos-14-arm64-us-default' is
+        # not supported"), which cancels the job and fails All Builds Passed.
+        os: [macos-latest]
         # Test both Debug and Release configurations
         configuration: [Debug, Release]
-        # Reduce combinations for faster CI on non-main branches
-        exclude:
-          # Only test Release on latest macOS for non-PR builds
-          - os: macos-14
-            configuration: Release
 
     steps:
       - name: Checkout code
