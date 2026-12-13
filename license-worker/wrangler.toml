@@ -7,11 +7,11 @@ main = "src/index.js"
 compatibility_date = "2026-12-01"
 workers_dev = true
 
-# api.clipso.app needs clipso.app to be a zone in this Cloudflare account.
-# Uncomment once it is (README.md, "Custom domain").
-# routes = [
-#   { pattern = "api.clipso.app", custom_domain = true }
-# ]
+# api.clipso.app is a Workers custom domain on the clipso.app zone
+# (active in this Cloudflare account since Dec 13, 2026).
+routes = [
+  { pattern = "api.clipso.app", custom_domain = true }
+]
 
 [vars]
 PADDLE_ENVIRONMENT = "live"          # live | sandbox | both
