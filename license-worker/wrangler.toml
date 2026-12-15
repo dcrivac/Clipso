@@ -23,6 +23,7 @@ SUBSCRIPTION_GRACE_DAYS = "3"
 
 # Secrets (not in this file):
 #   npx wrangler secret put PADDLE_WEBHOOK_SECRET
+#   npx wrangler secret put PADDLE_API_KEY   (customer.read: buyer emails for license keys)
 #   npx wrangler secret put ADMIN_TOKEN
 #   npx wrangler secret put RESEND_API_KEY   (optional, for license emails)
 

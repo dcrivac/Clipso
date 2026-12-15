@@ -173,6 +173,45 @@ export function createAllowlist({ fetchImpl = (...a) => fetch(...a), refreshMs =
     return { check, refresh, _state: () => ({ cidrs, loadedAt, loadedFor }) };
 }
 
+// ---------------------------------------------------------------------------
+// Customer lookup
+// ---------------------------------------------------------------------------
+// Webhook payloads carry customer_id, not the customer's email, so the email
+// comes from GET /customers/{id}. Needs an API key with customer.read.
+// Docs: https://developer.paddle.com/api-reference/customers/get-customer
+
+export const API_BASES = {
+    live: 'https://api.paddle.com',
+    sandbox: 'https://sandbox-api.paddle.com',
+};
+
+export function apiBasesFor(environment) {
+    const env = String(environment || 'live').toLowerCase();
+    if (env === 'both') return [API_BASES.live, API_BASES.sandbox];
+    if (env === 'sandbox') return [API_BASES.sandbox];
+    return [API_BASES.live];
+}
+
+/**
+ * Email address of a Paddle customer. Throws on any failure so the webhook
+ * returns 5xx and Paddle retries. With PADDLE_ENVIRONMENT "both", a customer
+ * missing from live is looked up in sandbox.
+ */
+export async function fetchCustomerEmail(customerId, { apiKey, environment, fetchImpl = (...a) => fetch(...a) }) {
+    if (!/^ctm_[a-z\d]+$/.test(String(customerId))) throw new Error(`Invalid customer id: ${customerId}`);
+    const bases = apiBasesFor(environment);
+    for (const [i, base] of bases.entries()) {
+        const res = await fetchImpl(`${base}/customers/${customerId}`, {
+            headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+        });
+        if (res.status === 404 && i < bases.length - 1) continue;
+        if (!res.ok) throw new Error(`GET /customers/${customerId} -> HTTP ${res.status}`);
+        const email = (await res.json())?.data?.email;
+        if (!email) throw new Error(`Customer ${customerId} has no email`);
+        return email;
+    }
+}
+
 export function allowlistEnabled(flag) {
     const f = String(flag ?? 'on').toLowerCase();
     return !(f === 'off' || f === 'false' || f === '0');

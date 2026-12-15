@@ -2,7 +2,7 @@ import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac, createHash } from 'node:crypto';
 import worker, { generateLicenseKey, subscriptionExpiry, sendLicenseEmail } from '../src/index.js';
-import { verifyPaddleSignature, parseCidr, ipInList, createAllowlist, endpointsFor } from '../src/paddle.js';
+import { verifyPaddleSignature, parseCidr, ipInList, createAllowlist, endpointsFor, fetchCustomerEmail } from '../src/paddle.js';
 import { createD1 } from './d1-shim.js';
 
 // The Worker logs with console.*; keep test output to the runner's report.
@@ -50,15 +50,15 @@ async function sendEvent(env, event) {
 }
 
 let n = 0;
-function txnEvent({ txn = `txn_${++n}`, sub = null, interval = null, endsAt = null, email = 'buyer@example.com', type = 'transaction.completed' } = {}) {
+// Shaped like Paddle's real transaction.completed: customer_id, no customer object.
+function txnEvent({ txn = `txn_${++n}`, sub = null, interval = null, endsAt = null, customer = 'ctm_01buyer', type = 'transaction.completed' } = {}) {
     return {
         event_id: `evt_${++n}`,
         event_type: type,
         data: {
             id: txn,
             status: 'completed',
-            customer_id: 'ctm_1',
-            customer: { email },
+            customer_id: customer,
             subscription_id: sub,
             created_at: '2026-12-12T10:00:00Z',
             billing_period: endsAt ? { starts_at: '2026-12-12T10:00:00Z', ends_at: endsAt } : null,
@@ -66,6 +66,21 @@ function txnEvent({ txn = `txn_${++n}`, sub = null, interval = null, endsAt = nu
         },
     };
 }
+
+/** Swap globalThis.fetch for one test. handler(url, init) returns { status, body }. */
+async function withFetch(handler, fn) {
+    const realFetch = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (url, init = {}) => {
+        calls.push({ url: String(url), init });
+        const { status = 200, body = {} } = await handler(String(url), init);
+        return { ok: status >= 200 && status < 300, status, json: async () => body, text: async () => JSON.stringify(body) };
+    };
+    try { return await fn(calls); } finally { globalThis.fetch = realFetch; }
+}
+
+const paddleCustomer = (email = 'buyer@example.com') => async url =>
+    url.startsWith('https://api.paddle.com/customers/') ? { body: { data: { id: url.split('/').pop(), email } } } : { status: 500 };
 
 async function seedLicense(env, { key = 'CLIPSO-AAAA-BBBB-CCCC-DDDD', status = 'active', expires = null, limit = 3 } = {}) {
     await env.DB.prepare(
@@ -246,9 +261,15 @@ describe('Paddle webhook', () => {
     });
 
     test('one-time purchase creates a lifetime license with the expected key', async () => {
-        const env = makeEnv();
+        const env = makeEnv({ PADDLE_API_KEY: 'pdl_live_apikey_x' });
         const ev = txnEvent({ txn: 'txn_life' });
-        const r = await sendEvent(env, ev);
+        const r = await withFetch(paddleCustomer(), async calls => {
+            const res = await sendEvent(env, ev);
+            assert.equal(calls.length, 1);
+            assert.equal(calls[0].url, 'https://api.paddle.com/customers/ctm_01buyer');
+            assert.equal(calls[0].init.headers.Authorization, 'Bearer pdl_live_apikey_x');
+            return res;
+        });
         assert.equal(r.status, 200);
         const lic = await env.DB.prepare('SELECT * FROM licenses WHERE transaction_id = ?').bind('txn_life').first();
         assert.equal(lic.license_type, 'lifetime');
@@ -308,6 +329,42 @@ describe('Paddle webhook', () => {
         assert.equal((await env.DB.prepare("SELECT status FROM licenses WHERE transaction_id = 'txn_u'").first()).status, 'refunded');
         await sendEvent(env, { event_id: 'evt_u2', event_type: 'transaction.updated', data: { id: 'txn_u', status: 'completed' } });
         assert.equal((await env.DB.prepare("SELECT status FROM licenses WHERE transaction_id = 'txn_u'").first()).status, 'active');
+    });
+
+    test('without PADDLE_API_KEY the license is still created, with no email', async () => {
+        const env = makeEnv();
+        const r = await withFetch(() => { throw new Error('must not call out'); }, () => sendEvent(env, txnEvent({ txn: 'txn_nokey' })));
+        assert.equal(r.status, 200);
+        const lic = await env.DB.prepare("SELECT email, status FROM licenses WHERE transaction_id = 'txn_nokey'").first();
+        assert.equal(lic.email, '');
+        assert.equal(lic.status, 'active');
+    });
+
+    test('a failed customer lookup returns 500, saves nothing, and the retry succeeds', async () => {
+        const env = makeEnv({ PADDLE_API_KEY: 'pdl_live_apikey_x' });
+        const ev = txnEvent({ txn: 'txn_retry' });
+        let r = await withFetch(async () => ({ status: 503 }), () => sendEvent(env, ev));
+        assert.equal(r.status, 500);
+        assert.equal(await env.DB.prepare("SELECT 1 FROM licenses WHERE transaction_id = 'txn_retry'").first(), null);
+        const row = await env.DB.prepare('SELECT processed, error FROM webhook_events WHERE event_id = ?').bind(ev.event_id).first();
+        assert.equal(row.processed, 0);
+        assert.match(row.error, /HTTP 503/);
+
+        r = await withFetch(paddleCustomer('late@example.com'), () => sendEvent(env, ev));
+        assert.equal(r.status, 200);
+        const lic = await env.DB.prepare("SELECT email FROM licenses WHERE transaction_id = 'txn_retry'").first();
+        assert.equal(lic.email, 'late@example.com');
+    });
+
+    test('a reprocessed purchase fills in an email that was missing', async () => {
+        const env = makeEnv();
+        const ev = txnEvent({ txn: 'txn_fill' });
+        await sendEvent(env, ev); // no API key yet: saved with no email
+        await env.DB.prepare('UPDATE webhook_events SET processed = 0 WHERE event_id = ?').bind(ev.event_id).run();
+        env.PADDLE_API_KEY = 'pdl_live_apikey_x';
+        await withFetch(paddleCustomer('fixed@example.com'), () => sendEvent(env, ev));
+        const lic = await env.DB.prepare("SELECT email FROM licenses WHERE transaction_id = 'txn_fill'").first();
+        assert.equal(lic.email, 'fixed@example.com');
     });
 
     test('unhandled event types are logged and accepted', async () => {
@@ -373,6 +430,31 @@ describe('Helpers', () => {
     });
 });
 
+describe('Customer lookup', () => {
+    const res = (status, body = {}) => ({ ok: status < 300, status, json: async () => body });
+
+    test('live: one call to api.paddle.com', async () => {
+        const urls = [];
+        const email = await fetchCustomerEmail('ctm_01abc', { apiKey: 'k', environment: 'live', fetchImpl: async url => { urls.push(url); return res(200, { data: { email: 'a@b.c' } }); } });
+        assert.equal(email, 'a@b.c');
+        assert.deepEqual(urls, ['https://api.paddle.com/customers/ctm_01abc']);
+    });
+    test('both: falls back to sandbox when live says 404', async () => {
+        const urls = [];
+        const email = await fetchCustomerEmail('ctm_01abc', { apiKey: 'k', environment: 'both', fetchImpl: async url => {
+            urls.push(url);
+            return url.startsWith('https://api.') ? res(404) : res(200, { data: { email: 's@b.c' } });
+        } });
+        assert.equal(email, 's@b.c');
+        assert.equal(urls.length, 2);
+    });
+    test('throws on errors, a missing email, or a malformed id', async () => {
+        await assert.rejects(fetchCustomerEmail('ctm_01abc', { apiKey: 'k', fetchImpl: async () => res(401) }), /HTTP 401/);
+        await assert.rejects(fetchCustomerEmail('ctm_01abc', { apiKey: 'k', fetchImpl: async () => res(200, { data: {} }) }), /no email/);
+        await assert.rejects(fetchCustomerEmail('../ips', { apiKey: 'k', fetchImpl: async () => res(200) }), /Invalid customer id/);
+    });
+});
+
 describe('License email', () => {
     test('skipped when not configured', async () => {
         assert.equal(await sendLicenseEmail({}, { email: 'a@b.c', licenseKey: 'K', licenseType: 'lifetime', transactionId: 't' }, () => { throw new Error('no'); }), false);
@@ -391,12 +473,14 @@ describe('License email', () => {
         assert.deepEqual(body.to, ['a@b.c']);
         assert.match(body.text, /CLIPSO-1/);
     });
-    test('a purchase triggers the email after the license is saved', async () => {
+    test('a purchase looks up the buyer, then emails the key after the license is saved', async () => {
         const sent = [];
-        const env = makeEnv({ RESEND_API_KEY: 're_x', LICENSE_EMAIL_FROM: 'Clipso <licenses@clipso.app>' });
-        const realFetch = globalThis.fetch;
-        globalThis.fetch = async (url, init) => { sent.push(JSON.parse(init.body)); return { ok: true, status: 200, text: async () => '' }; };
-        try {
+        const env = makeEnv({ PADDLE_API_KEY: 'pdl_live_apikey_x', RESEND_API_KEY: 're_x', LICENSE_EMAIL_FROM: 'Clipso <licenses@clipso.app>' });
+        const lookup = paddleCustomer('buyer@example.com');
+        await withFetch(async (url, init) => {
+            if (url === 'https://api.resend.com/emails') { sent.push(JSON.parse(init.body)); return { status: 200 }; }
+            return lookup(url);
+        }, async () => {
             const pending = [];
             const ev = txnEvent({ txn: 'txn_mail' });
             const raw = JSON.stringify(ev);
@@ -404,10 +488,10 @@ describe('License email', () => {
                 method: 'POST', body: raw, headers: { 'Paddle-Signature': sign(raw) },
             }), env, { waitUntil: p => pending.push(p) });
             await Promise.all(pending);
-        } finally {
-            globalThis.fetch = realFetch;
-        }
+        });
         assert.equal(sent.length, 1);
         assert.deepEqual(sent[0].to, ['buyer@example.com']);
+        const lic = await env.DB.prepare("SELECT license_key FROM licenses WHERE transaction_id = 'txn_mail'").first();
+        assert.match(sent[0].text, new RegExp(lic.license_key));
     });
 });

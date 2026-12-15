@@ -1,6 +1,8 @@
 # Copy to .dev.vars for `npm run dev` (never commit .dev.vars).
 PADDLE_WEBHOOK_SECRET=pdl_ntfset_...
 ADMIN_TOKEN=change-me
+# Buyer emails come from Paddle's API (customer.read only); use a sandbox key locally
+# PADDLE_API_KEY=pdl_sdbx_apikey_...
 # Local dev can't receive real Paddle traffic; turn the IP check off here only.
 PADDLE_WEBHOOK_IP_ALLOWLIST=off
 # Optional: license emails through Resend
