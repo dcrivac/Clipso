@@ -20,6 +20,14 @@ struct PaddleConfig {
     static let lifetimePriceID = "pri_01kfqf26bqncwbr7nvrg445esy"  // Lifetime: $29.99 one-time
     static let annualPriceID = "pri_01kfqf40kc2jn9cgx9a6naenk7"    // Annual: $7.99/year
 
+    // Prices shown in the app. Keep in step with the Paddle prices above.
+    static let lifetimePriceLabel = "$29.99"
+    static let annualPriceLabel = "$7.99"
+
+    // Free plan limits
+    static let freeMaxItems = 250
+    static let freeRetentionDays = 30
+
     // Generate checkout URLs with price_id parameter
     static var lifetimeCheckoutURL: String {
         return "\(checkoutPageURL)?price_id=\(lifetimePriceID)"
@@ -183,11 +191,11 @@ class LicenseManager: ObservableObject {
     }
 
     func getMaxItems() -> Int {
-        return hasProAccess() ? Int.max : 250
+        return hasProAccess() ? Int.max : PaddleConfig.freeMaxItems
     }
 
     func getMaxRetentionDays() -> Int {
-        return hasProAccess() ? Int.max : 30
+        return hasProAccess() ? Int.max : PaddleConfig.freeRetentionDays
     }
 
     // MARK: - Private Methods
@@ -631,6 +639,13 @@ struct ProUpgradePromptView: View {
     @Environment(\.dismiss) var dismiss
 
     let feature: String
+    // Set when the view is hosted in an NSWindow, where dismiss() has no effect
+    var onClose: (() -> Void)? = nil
+
+    private func close() {
+        dismiss()
+        onClose?()
+    }
 
     var body: some View {
         VStack(spacing: 20) {
@@ -642,36 +657,36 @@ struct ProUpgradePromptView: View {
                 .font(.title)
                 .fontWeight(.bold)
 
-            Text("\(feature) is a Pro feature")
+            Text(feature == "Pro Features" ? "Get the most out of Clipso" : "\(feature) is a Pro feature")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
 
             VStack(alignment: .leading, spacing: 10) {
-                FeatureRow(icon: "brain", text: "AI Semantic Search")
-                FeatureRow(icon: "chart.pie", text: "Context Detection")
-                FeatureRow(icon: "infinity", text: "Unlimited Items")
-                FeatureRow(icon: "clock", text: "Unlimited Retention")
+                FeatureRow(icon: "brain", text: "AI Semantic & Smart Search")
+                FeatureRow(icon: "chart.pie", text: "Auto Context Detection & Tag Suggestions")
+                FeatureRow(icon: "infinity", text: "Unlimited Items (Free: \(PaddleConfig.freeMaxItems))")
+                FeatureRow(icon: "clock", text: "Unlimited Retention (Free: \(PaddleConfig.freeRetentionDays) days)")
             }
             .padding()
             .background(Color.gray.opacity(0.1))
             .cornerRadius(10)
 
             HStack(spacing: 15) {
-                Button("Get Lifetime Pro ($29.99)") {
+                Button("Get Lifetime Pro (\(PaddleConfig.lifetimePriceLabel))") {
                     licenseManager.purchaseLifetime()
-                    dismiss()
+                    close()
                 }
                 .buttonStyle(.borderedProminent)
 
-                Button("Get Annual Pro ($7.99)") {
+                Button("Get Annual Pro (\(PaddleConfig.annualPriceLabel)/yr)") {
                     licenseManager.purchaseAnnual()
-                    dismiss()
+                    close()
                 }
                 .buttonStyle(.bordered)
             }
 
             Button("Maybe Later") {
-                dismiss()
+                close()
             }
             .buttonStyle(.plain)
             .foregroundColor(.secondary)

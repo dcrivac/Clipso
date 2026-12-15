@@ -27,6 +27,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // Retain windows to prevent deallocation
     var settingsWindow: NSWindow?
     var licenseWindow: NSWindow?
+    var upgradeWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         print("🚀 Application launching...")
@@ -210,7 +211,31 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func showUpgrade() {
-        LicenseManager.shared.purchaseLifetime()
+        if let existingWindow = upgradeWindow {
+            existingWindow.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 450, height: 420),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.center()
+        window.title = "Upgrade to Pro"
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.contentView = NSHostingController(
+            rootView: ProUpgradePromptView(feature: "Pro Features", onClose: { [weak window] in
+                window?.close()
+            })
+        ).view
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+
+        upgradeWindow = window
     }
 
     @objc private func showLicenseActivation() {
@@ -294,6 +319,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 settingsWindow = nil
             } else if window == licenseWindow {
                 licenseWindow = nil
+            } else if window == upgradeWindow {
+                upgradeWindow = nil
             }
         }
     }

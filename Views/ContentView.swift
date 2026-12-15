@@ -27,11 +27,16 @@ struct ContentView: View {
     @State private var showUpgradePrompt = false
     @State private var upgradeFeature = "Pro Features"
 
+    // Free users always get keyword search, whatever the picker holds
+    var effectiveSearchMode: SearchMode {
+        licenseManager.canUseSemanticSearch() ? searchMode : .keyword
+    }
+
     var filteredItems: [ClipboardItemEntity] {
         var filtered = Array(items)
 
         // Apply smart search if text is entered
-        if !searchText.isEmpty && settings.enableSemanticSearch {
+        if !searchText.isEmpty && settings.enableSemanticSearch && licenseManager.canUseSemanticSearch() {
             let searchResults = smartSearch.search(query: searchText, in: filtered, mode: searchMode)
             filtered = searchResults.map { $0.item }
         } else if !searchText.isEmpty {
@@ -54,7 +59,7 @@ struct ContentView: View {
         }
 
         // Sort by context score if no search
-        if searchText.isEmpty && settings.enableSemanticSearch {
+        if searchText.isEmpty && settings.enableSemanticSearch && licenseManager.canUseContextDetection() {
             filtered = filtered.sorted { ($0.contextScore) > ($1.contextScore) }
         }
 
@@ -134,6 +139,11 @@ struct ContentView: View {
                             }
                         }
                         .pickerStyle(.segmented)
+                        .onAppear {
+                            if !licenseManager.canUseSemanticSearch() {
+                                searchMode = .keyword
+                            }
+                        }
                         .onChange(of: searchMode) { newMode in
                             if (newMode == .semantic || newMode == .hybrid) &&
                                !licenseManager.canUseSemanticSearch() {
@@ -239,9 +249,9 @@ struct ContentView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                         HStack(spacing: 3) {
-                            Image(systemName: searchMode == .semantic ? "brain" : searchMode == .keyword ? "text.magnifyingglass" : "sparkles")
+                            Image(systemName: effectiveSearchMode == .semantic ? "brain" : effectiveSearchMode == .keyword ? "text.magnifyingglass" : "sparkles")
                                 .font(.caption2)
-                            Text(searchMode == .hybrid ? "Smart Search" : searchMode == .semantic ? "Semantic" : "Keyword")
+                            Text(effectiveSearchMode == .hybrid ? "Smart Search" : effectiveSearchMode == .semantic ? "Semantic" : "Keyword")
                                 .font(.caption)
                         }
                         .foregroundColor(.secondary)
@@ -292,17 +302,24 @@ struct ContentView: View {
                                         }
                                     }
 
-                                    if settings.enableSemanticSearch {
-                                        Divider()
+                                    Divider()
 
-                                        Menu("Tag as...") {
-                                            // Show suggested tags
-                                            let suggestions = contextDetector.suggestProjectTags(for: item, basedOn: Array(items))
-                                            if !suggestions.isEmpty {
-                                                ForEach(suggestions.prefix(3)) { suggestion in
-                                                    Button("\(suggestion.tag) (\(suggestion.confidencePercent)%)") {
-                                                        setTag(for: item, tag: suggestion.tag)
+                                    Menu("Tag as...") {
+                                            // Suggested tags (Pro); manual tagging stays free
+                                            if settings.enableSemanticSearch && licenseManager.canUseContextDetection() {
+                                                let suggestions = contextDetector.suggestProjectTags(for: item, basedOn: Array(items))
+                                                if !suggestions.isEmpty {
+                                                    ForEach(suggestions.prefix(3)) { suggestion in
+                                                        Button("\(suggestion.tag) (\(suggestion.confidencePercent)%)") {
+                                                            setTag(for: item, tag: suggestion.tag)
+                                                        }
                                                     }
+                                                    Divider()
+                                                }
+                                            } else if !licenseManager.canUseContextDetection() {
+                                                Button("Suggest Tags 🔒") {
+                                                    upgradeFeature = "AI Tag Suggestions"
+                                                    showUpgradePrompt = true
                                                 }
                                                 Divider()
                                             }
@@ -326,7 +343,6 @@ struct ContentView: View {
                                                     removeTag(from: item)
                                                 }
                                             }
-                                        }
                                     }
 
                                     Divider()

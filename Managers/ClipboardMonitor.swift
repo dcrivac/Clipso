@@ -167,8 +167,9 @@ class ClipboardMonitor: ObservableObject {
                     PersistenceController.shared.save()
                     debugLog("✅ After save() call")
 
-                    // Process embeddings in background if semantic search enabled
-                    if settings.enableSemanticSearch {
+                    // Process embeddings in background if semantic search enabled (Pro only;
+                    // free users can't use the results, so skip the work)
+                    if settings.enableSemanticSearch && LicenseManager.shared.canUseSemanticSearch() {
                         EmbeddingProcessor.shared.processNewItem(item, context: context)
                     }
 
