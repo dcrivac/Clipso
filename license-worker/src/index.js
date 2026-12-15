@@ -11,11 +11,12 @@
 //   GET  /health, /health/ready
 //
 // Bindings (wrangler.toml): DB (D1), LICENSE_LIMITER (rate limit, optional).
-// Secrets: PADDLE_WEBHOOK_SECRET, ADMIN_TOKEN, RESEND_API_KEY (optional).
+// Secrets: PADDLE_WEBHOOK_SECRET, PADDLE_API_KEY (customer.read, for buyer emails),
+//          ADMIN_TOKEN, RESEND_API_KEY (optional).
 // Vars: PADDLE_ENVIRONMENT, PADDLE_WEBHOOK_IP_ALLOWLIST, SUBSCRIPTION_GRACE_DAYS,
 //       LICENSE_EMAIL_FROM (optional, needed with RESEND_API_KEY).
 
-import { verifyPaddleSignature, createAllowlist, allowlistEnabled, bytesToHex, timingSafeEqual } from './paddle.js';
+import { verifyPaddleSignature, createAllowlist, allowlistEnabled, bytesToHex, timingSafeEqual, fetchCustomerEmail } from './paddle.js';
 
 const paddleIps = createAllowlist();
 
@@ -498,7 +499,7 @@ async function planTransactionCompleted(env, data) {
         }
     }
 
-    const email = data.customer?.email || null;
+    const email = data.customer?.email || await customerEmail(env, data.customer_id);
     const licenseKey = await generateLicenseKey(data.id);
     console.log(`✅ License created: ${licenseKey} (type: ${licenseType})`);
 
@@ -508,12 +509,27 @@ async function planTransactionCompleted(env, data) {
              (license_key, email, transaction_id, product_id, price_id, license_type, status, purchased_at, expires_at,
               paddle_customer_id, paddle_subscription_id, custom_data)
              VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)
-             ON CONFLICT (transaction_id) DO UPDATE SET status = 'active', updated_at = excluded.updated_at`,
+             ON CONFLICT (transaction_id) DO UPDATE SET status = 'active', updated_at = excluded.updated_at,
+                 email = CASE WHEN licenses.email = '' THEN excluded.email ELSE licenses.email END`,
         ).bind(licenseKey, email ?? '', data.id, price.product_id ?? '', price.id ?? '', licenseType,
             data.created_at || now, expiresAt, data.customer_id ?? null, data.subscription_id ?? null,
             JSON.stringify(data.custom_data || {}))],
         afterCommit: email ? () => sendLicenseEmail(env, { email, licenseKey, licenseType, transactionId: data.id }) : null,
     };
+}
+
+/**
+ * The buyer's email, from Paddle's API: webhooks only carry customer_id.
+ * Without PADDLE_API_KEY the license is still saved, without an email.
+ * A failed lookup throws, so Paddle retries the webhook.
+ */
+async function customerEmail(env, customerId) {
+    if (!customerId) return null;
+    if (!env.PADDLE_API_KEY) {
+        console.error(`❌ PADDLE_API_KEY is not set: no email for customer ${customerId}, so no license email`);
+        return null;
+    }
+    return fetchCustomerEmail(customerId, { apiKey: env.PADDLE_API_KEY, environment: env.PADDLE_ENVIRONMENT });
 }
 
 // ============================================================================

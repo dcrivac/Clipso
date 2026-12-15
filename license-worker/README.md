@@ -34,6 +34,7 @@ npm run migrate:remote
 
 # 2. Secrets
 npx wrangler secret put PADDLE_WEBHOOK_SECRET   # Paddle > Developer tools > Notifications > your destination
+npx wrangler secret put PADDLE_API_KEY          # Paddle > Developer tools > Authentication, customer.read only
 npx wrangler secret put ADMIN_TOKEN             # e.g. the output of: openssl rand -hex 32
 
 # 3. Deploy
@@ -78,8 +79,14 @@ at runtime (`PADDLE_ENVIRONMENT = "sandbox"` uses the sandbox list,
 
 ## License emails
 
-The checkout page tells buyers to check their email for the key. That only
-happens once these are set; until then keys are created but not sent:
+The checkout page tells buyers to check their email for the key. Paddle's
+webhooks carry only `customer_id`, so the Worker reads the buyer's email from
+`GET /customers/{id}` with `PADDLE_API_KEY` (a key with only `customer.read`,
+from the same account as the webhook). Without that key, licenses are saved
+with no email and nothing is sent. If the lookup fails, the webhook returns 500
+and Paddle retries it.
+
+Sending also needs:
 
 ```bash
 npx wrangler secret put RESEND_API_KEY
