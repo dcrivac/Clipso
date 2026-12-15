@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var newExcludedApp = ""
     @ObservedObject private var licenseManager = LicenseManager.shared
     @State private var showLicenseActivation = false
+    @State private var showUpgradePrompt = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -53,13 +54,13 @@ struct SettingsView: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text("Free Plan")
                                         .font(.headline)
-                                    Text("250 items • 30-day retention • Keyword search")
+                                    Text("\(PaddleConfig.freeMaxItems) items • \(PaddleConfig.freeRetentionDays)-day retention • Keyword search")
                                         .font(.caption)
                                         .foregroundColor(.secondary)
                                 }
                                 Spacer()
                                 Button("Upgrade to Pro") {
-                                    licenseManager.purchaseLifetime()
+                                    showUpgradePrompt = true
                                 }
                                 .buttonStyle(.borderedProminent)
                             }
@@ -111,6 +112,12 @@ struct SettingsView: View {
                             Text("Maximum items:")
                             Stepper("\(settings.maxItems)", value: $settings.maxItems, in: 50...1000, step: 50)
                         }
+
+                        if !licenseManager.hasProAccess() {
+                            Text("Free plan keeps up to \(PaddleConfig.freeMaxItems) items for up to \(PaddleConfig.freeRetentionDays) days. Pro removes both limits.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
                     }
 
                     Divider()
@@ -151,7 +158,19 @@ struct SettingsView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
 
-                        if settings.enableSemanticSearch {
+                        if !licenseManager.canUseSemanticSearch() {
+                            HStack {
+                                Text("🔒 Pro feature. The free plan uses keyword search.")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                Button("Upgrade") {
+                                    showUpgradePrompt = true
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+
+                        if settings.enableSemanticSearch && licenseManager.canUseSemanticSearch() {
                             VStack(alignment: .leading, spacing: 8) {
                                 Toggle("Auto-detect Projects", isOn: $settings.enableAutoProjects)
                                     .padding(.leading, 20)
@@ -291,6 +310,9 @@ struct SettingsView: View {
                 }
                 .padding()
             }
+        }
+        .sheet(isPresented: $showUpgradePrompt) {
+            ProUpgradePromptView(feature: "Pro Features")
         }
         .sheet(isPresented: $showLicenseActivation) {
             LicenseActivationView()

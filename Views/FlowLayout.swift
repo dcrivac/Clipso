@@ -75,7 +75,13 @@ struct CategoryButton: View {
 struct ClipboardItemRow: View {
     let item: ClipboardItemEntity
     let settings: SettingsManager
+    @ObservedObject private var licenseManager = LicenseManager.shared
     @State private var isHovered = false
+
+    // Context scores and related items are Pro (context detection)
+    private var showsContext: Bool {
+        settings.enableSemanticSearch && licenseManager.canUseContextDetection()
+    }
 
     private var contextScorePercent: Int {
         Int(item.contextScore * 100)
@@ -103,7 +109,7 @@ struct ClipboardItemRow: View {
                     .frame(width: 24)
 
                 // Context score badge (only if semantic search enabled)
-                if settings.enableSemanticSearch && item.contextScore > 0.3 {
+                if showsContext && item.contextScore > 0.3 {
                     Circle()
                         .fill(contextScoreColor)
                         .frame(width: 8, height: 8)
@@ -188,7 +194,7 @@ struct ClipboardItemRow: View {
                             .help("OCR Text Available")
                     }
 
-                    if hasRelatedItems && settings.enableSemanticSearch {
+                    if hasRelatedItems && showsContext {
                         Image(systemName: "link.circle.fill")
                             .font(.caption2)
                             .foregroundColor(.purple)
@@ -198,7 +204,7 @@ struct ClipboardItemRow: View {
                     Spacer()
 
                     // Context score (on hover)
-                    if isHovered && settings.enableSemanticSearch && item.contextScore > 0 {
+                    if isHovered && showsContext && item.contextScore > 0 {
                         Text("\(contextScorePercent)%")
                             .font(.caption2)
                             .fontWeight(.semibold)
