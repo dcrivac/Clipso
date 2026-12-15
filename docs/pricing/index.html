@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pricing - Clipso</title>
+    <!-- Sandbox-only tiers for now: keep this page out of search results. -->
+    <meta name="robots" content="noindex, nofollow">
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+    <link rel="stylesheet" href="pricing.css">
+    <!-- Paddle.js v2, the same script @paddle/paddle-js loads; this site has no build step. -->
+    <script src="https://cdn.paddle.com/paddle/v2/paddle.js"></script>
+</head>
+<body>
+    <header class="pricing-header">
+        <a class="pricing-logo" href="/">Clipso</a>
+        <span id="env-badge" class="env-badge" hidden>Sandbox: test payments only</span>
+    </header>
+
+    <main class="pricing">
+        <h1>Choose your plan</h1>
+        <p class="pricing-lead">Prices are shown in your local currency, including any tax.</p>
+
+        <div id="billing-toggle" class="billing-toggle" role="group" aria-label="Billing period" hidden>
+            <button type="button" data-cycle="month" aria-pressed="true">Monthly</button>
+            <button type="button" data-cycle="year" aria-pressed="false">Yearly</button>
+        </div>
+
+        <p id="pricing-status" class="pricing-status" role="status">Loading prices…</p>
+        <div id="tier-grid" class="tier-grid" hidden></div>
+    </main>
+
+    <script type="module" src="pricing.js"></script>
+</body>
+</html>
