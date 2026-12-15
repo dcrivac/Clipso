@@ -22,19 +22,8 @@ class ClipboardMonitor: ObservableObject {
             self.lastChangeCount = self.pasteboard.changeCount
             NSLog("📋 Clipboard monitoring started. Initial change count: \(self.lastChangeCount)")
 
-            // Write debug file to confirm function is called
-            let debugMsg = "\n=== Monitoring started at \(Date()) ===\n"
-            if let data = debugMsg.data(using: .utf8) {
-                if FileManager.default.fileExists(atPath: "/tmp/clipboard_monitor_debug.txt") {
-                    if let handle = FileHandle(forWritingAtPath: "/tmp/clipboard_monitor_debug.txt") {
-                        handle.seekToEndOfFile()
-                        handle.write(data)
-                        handle.closeFile()
-                    }
-                } else {
-                    try? data.write(to: URL(fileURLWithPath: "/tmp/clipboard_monitor_debug.txt"))
-                }
-            }
+            // Earlier builds wrote copied text to this world-readable file; remove any leftover copy
+            try? FileManager.default.removeItem(atPath: "/tmp/clipboard_monitor_debug.txt")
 
             // Create timer on main thread
             self.timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -61,7 +50,6 @@ class ClipboardMonitor: ObservableObject {
 
         if currentChangeCount != lastChangeCount {
             NSLog("📋 Clipboard changed! Count: \(lastChangeCount) → \(currentChangeCount)")
-            try? "Clipboard changed at \(Date())".write(toFile: "/tmp/clipboard_monitor_debug.txt", atomically: false, encoding: .utf8)
             lastChangeCount = currentChangeCount
 
             if let frontmostApp = NSWorkspace.shared.frontmostApplication?.localizedName {
@@ -79,7 +67,6 @@ class ClipboardMonitor: ObservableObject {
     private func captureClipboardContent() {
         let types = pasteboard.types ?? []
         NSLog("📋 Available pasteboard types: \(types)")
-        try? "captureClipboardContent called\n".data(using: .utf8)?.write(to: URL(fileURLWithPath: "/tmp/clipboard_monitor_debug.txt"), options: .atomic)
 
         var content = ""
         var itemType: Int16 = 0
@@ -91,8 +78,7 @@ class ClipboardMonitor: ObservableObject {
             content = text
             itemType = 0
             category = Int16(categorizeText(text).rawValue)
-            NSLog("✅ Captured text: \(content.prefix(50))...")
-            try? "Captured text: \(content.prefix(50))\n".data(using: .utf8)?.write(to: URL(fileURLWithPath: "/tmp/clipboard_monitor_debug.txt"), options: .atomic)
+            NSLog("✅ Captured text (\(content.count) characters)")
         } else if types.contains(.png) || types.contains(.tiff),
                 let img = NSImage(pasteboard: pasteboard),
                 let tiffData = img.tiffRepresentation,
@@ -108,14 +94,13 @@ class ClipboardMonitor: ObservableObject {
             content = url
             itemType = 2
             category = Int16(ClipboardCategory.link.rawValue)
-            NSLog("✅ Captured URL: \(content)")
+            NSLog("✅ Captured URL")
         } else {
             NSLog("⚠️ No supported content type found")
         }
 
         if !content.isEmpty {
             NSLog("Content not empty, checking for duplicates...")
-            try? "Content not empty: \(content.prefix(30))\n".data(using: .utf8)?.write(to: URL(fileURLWithPath: "/tmp/clipboard_monitor_debug.txt"), options: .atomic)
 
             let fetchRequest: NSFetchRequest<ClipboardItemEntity> = ClipboardItemEntity.fetchRequest()
             fetchRequest.predicate = NSPredicate(format: "content == %@", content)
@@ -125,7 +110,6 @@ class ClipboardMonitor: ObservableObject {
                 let existingItems = try context.fetch(fetchRequest)
                 if existingItems.isEmpty {
                     NSLog("💾 Saving new clipboard item...")
-                    try? "Saving new item...\n".data(using: .utf8)?.write(to: URL(fileURLWithPath: "/tmp/clipboard_monitor_debug.txt"), options: .atomic)
 
                     let item = ClipboardItemEntity(context: context)
                     item.id = UUID()
@@ -180,7 +164,6 @@ class ClipboardMonitor: ObservableObject {
                 }
             } catch {
                 NSLog("❌ Failed to check duplicates: \(error.localizedDescription)")
-                try? "ERROR: \(error.localizedDescription)\n".data(using: .utf8)?.write(to: URL(fileURLWithPath: "/tmp/clipboard_monitor_debug.txt"), options: .atomic)
             }
         } else {
             NSLog("⚠️ Content is empty, not saving")
