@@ -324,11 +324,52 @@ describe('Paddle webhook', () => {
     test('transaction.updated only acts on completed', async () => {
         const env = makeEnv();
         await sendEvent(env, txnEvent({ txn: 'txn_u' }));
-        await env.DB.prepare("UPDATE licenses SET status = 'refunded' WHERE transaction_id = 'txn_u'").run();
+        await env.DB.prepare("UPDATE licenses SET status = 'past_due' WHERE transaction_id = 'txn_u'").run();
         await sendEvent(env, { event_id: 'evt_u1', event_type: 'transaction.updated', data: { id: 'txn_u', status: 'billed' } });
-        assert.equal((await env.DB.prepare("SELECT status FROM licenses WHERE transaction_id = 'txn_u'").first()).status, 'refunded');
+        assert.equal((await env.DB.prepare("SELECT status FROM licenses WHERE transaction_id = 'txn_u'").first()).status, 'past_due');
         await sendEvent(env, { event_id: 'evt_u2', event_type: 'transaction.updated', data: { id: 'txn_u', status: 'completed' } });
         assert.equal((await env.DB.prepare("SELECT status FROM licenses WHERE transaction_id = 'txn_u'").first()).status, 'active');
+    });
+
+    const adj = (id, fields) => ({ event_id: `evt_${id}`, event_type: 'adjustment.updated',
+        data: { id: `adj_${id}`, transaction_id: 'txn_r', customer_id: 'ctm_01buyer', ...fields } });
+    const statusOf = async (env, txn = 'txn_r') =>
+        (await env.DB.prepare('SELECT status FROM licenses WHERE transaction_id = ?').bind(txn).first()).status;
+
+    test('an approved full refund revokes the license, and it stays revoked', async () => {
+        const env = makeEnv();
+        await sendEvent(env, txnEvent({ txn: 'txn_r' }));
+        await sendEvent(env, { ...adj('pend', { action: 'refund', type: 'full', status: 'pending_approval' }), event_type: 'adjustment.created' });
+        assert.equal(await statusOf(env), 'active');
+        await sendEvent(env, adj('ok', { action: 'refund', type: 'full', status: 'approved' }));
+        assert.equal(await statusOf(env), 'refunded');
+        // Paddle can send transaction.updated (still "completed") after the refund.
+        await sendEvent(env, { event_id: 'evt_after', event_type: 'transaction.updated', data: { id: 'txn_r', status: 'completed' } });
+        assert.equal(await statusOf(env), 'refunded');
+        const r = await call(env, 'POST', '/api/licenses/validate', { body: {
+            license_key: (await env.DB.prepare("SELECT license_key FROM licenses WHERE transaction_id = 'txn_r'").first()).license_key,
+            device_id: 'dev-1' } });
+        assert.equal(r.body.valid, false);
+        const ev = await env.DB.prepare("SELECT transaction_id FROM webhook_events WHERE event_id = 'evt_ok'").first();
+        assert.equal(ev.transaction_id, 'txn_r');
+    });
+
+    test('rejected or partial refunds keep the license', async () => {
+        const env = makeEnv();
+        await sendEvent(env, txnEvent({ txn: 'txn_r' }));
+        await sendEvent(env, adj('rej', { action: 'refund', type: 'full', status: 'rejected' }));
+        await sendEvent(env, adj('part', { action: 'refund', type: 'partial', status: 'approved' }));
+        await sendEvent(env, adj('cred', { action: 'credit', type: 'full', status: 'approved' }));
+        assert.equal(await statusOf(env), 'active');
+    });
+
+    test('a chargeback revokes, and a reversed chargeback restores', async () => {
+        const env = makeEnv();
+        await sendEvent(env, txnEvent({ txn: 'txn_r' }));
+        await sendEvent(env, { ...adj('cb', { action: 'chargeback', type: 'full', status: 'approved' }), event_type: 'adjustment.created' });
+        assert.equal(await statusOf(env), 'refunded');
+        await sendEvent(env, { ...adj('cbr', { action: 'chargeback_reverse', type: 'full', status: 'approved' }), event_type: 'adjustment.created' });
+        assert.equal(await statusOf(env), 'active');
     });
 
     test('without PADDLE_API_KEY the license is still created, with no email', async () => {

@@ -396,7 +396,7 @@ async function paddleWebhook(request, env, ctx) {
     const inserted = await env.DB.prepare(
         `INSERT OR IGNORE INTO webhook_events (event_id, event_type, transaction_id, customer_id, subscription_id, payload)
          VALUES (?, ?, ?, ?, ?, ?)`,
-    ).bind(eventId, eventType, event.data?.id ?? null, event.data?.customer_id ?? null,
+    ).bind(eventId, eventType, event.data?.transaction_id ?? event.data?.id ?? null, event.data?.customer_id ?? null,
         event.data?.subscription_id ?? null, rawBody).run();
 
     if (!inserted.meta?.changes) {
@@ -436,10 +436,19 @@ async function planEvent(env, event) {
         case 'transaction.updated':
             // Delivery order isn't guaranteed; only a completed status changes anything.
             if (data.status !== 'completed') return { statements: [] };
+            // A refund leaves the transaction "completed", so this must not undo it.
             return {
-                statements: [env.DB.prepare("UPDATE licenses SET status = 'active', updated_at = ? WHERE transaction_id = ?")
-                    .bind(now, data.id)],
+                statements: [env.DB.prepare(
+                    "UPDATE licenses SET status = 'active', updated_at = ? WHERE transaction_id = ? AND status <> 'refunded'",
+                ).bind(now, data.id)],
             };
+
+        // Refunds and chargebacks. A refund made in Paddle starts as
+        // pending_approval; only an approved, full refund revokes the license.
+        // A partial refund keeps it. A reversed chargeback restores it.
+        case 'adjustment.created':
+        case 'adjustment.updated':
+            return { statements: planAdjustment(env, data, now) };
 
         case 'subscription.activated':
             return { statements: [setStatus('active', data.id)] };
@@ -456,6 +465,21 @@ async function planEvent(env, event) {
             console.log(`⚠️ Unhandled event type: ${event.event_type}`);
             return { statements: [] };
     }
+}
+
+function planAdjustment(env, data, now) {
+    if (!data.transaction_id || data.status !== 'approved') return [];
+    const revoke = (data.action === 'refund' && data.type !== 'partial') || data.action === 'chargeback';
+    if (revoke) {
+        console.log(`↩️ License for ${data.transaction_id} revoked (${data.action} ${data.id})`);
+        return [env.DB.prepare("UPDATE licenses SET status = 'refunded', updated_at = ? WHERE transaction_id = ?")
+            .bind(now, data.transaction_id)];
+    }
+    if (data.action === 'chargeback_reverse') {
+        return [env.DB.prepare("UPDATE licenses SET status = 'active', updated_at = ? WHERE transaction_id = ? AND status = 'refunded'")
+            .bind(now, data.transaction_id)];
+    }
+    return [];
 }
 
 async function planTransactionCompleted(env, data) {

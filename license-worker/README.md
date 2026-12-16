@@ -16,7 +16,9 @@ as `https://api.clipso.app` points here.
 
 Paddle events handled: `transaction.completed` (new key, or renewal extends the
 existing key), `transaction.updated` (completed only), `subscription.activated`,
-`subscription.canceled`, `subscription.past_due`.
+`subscription.canceled`, `subscription.past_due`, `adjustment.created` and
+`adjustment.updated` (an approved full refund or a chargeback revokes the key;
+a reversed chargeback restores it; partial refunds and credits keep it).
 
 ## One-time setup
 
@@ -69,7 +71,8 @@ existing one; don't recreate it, that rotates the secret):
 
 - URL: `https://api.clipso.app/webhook/paddle`
 - Events: `transaction.completed`, `transaction.updated`,
-  `subscription.activated`, `subscription.canceled`, `subscription.past_due`
+  `subscription.activated`, `subscription.canceled`, `subscription.past_due`,
+  `adjustment.created`, `adjustment.updated`
 - Put its secret in `PADDLE_WEBHOOK_SECRET`, then use "Send test event".
   `npx wrangler tail` shows `Received Paddle webhook: ...`.
 
