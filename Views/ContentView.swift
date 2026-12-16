@@ -355,6 +355,27 @@ struct ContentView: View {
                     }
                 }
             }
+
+            if !licenseManager.isProUser {
+                Divider()
+
+                HStack(spacing: 4) {
+                    Text("Clipso Free")
+                        .foregroundColor(.secondary)
+                    Text("·")
+                        .foregroundColor(.secondary)
+                    Button("Get Pro") {
+                        upgradeFeature = "Pro Features"
+                        showUpgradePrompt = true
+                    }
+                    .buttonStyle(.link)
+                    Spacer()
+                }
+                .font(.caption)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .background(Color(NSColor.windowBackgroundColor))
+            }
         }
         .frame(width: 400, height: 500)
         .sheet(isPresented: $showingTagSheet) {
