@@ -91,6 +91,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         print("📋 Clipboard access: OK")
     }
 
+    // Clipso lives in the menu bar, so closing its last window must never quit it.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        return false
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         if let monitor = eventMonitor {
             NSEvent.removeMonitor(monitor)
@@ -227,11 +232,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.title = "Upgrade to Pro"
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.contentView = NSHostingController(
+        window.contentViewController = NSHostingController(
             rootView: ProUpgradePromptView(feature: "Pro Features", onClose: { [weak window] in
                 window?.close()
             })
-        ).view
+        )
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
@@ -255,8 +260,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         )
         window.center()
         window.title = "Activate License"
+        // AppDelegate holds the only reference. Without this, AppKit also releases the
+        // window when it closes, the window is freed twice and Clipso crashes.
+        window.isReleasedWhenClosed = false
         window.delegate = self
-        window.contentView = NSHostingController(rootView: LicenseActivationView()).view
+        window.contentViewController = NSHostingController(
+            rootView: LicenseActivationView(onClose: { [weak window] in
+                window?.close()
+            })
+        )
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
@@ -298,11 +310,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         )
         window.center()
         window.title = "Settings"
+        // See showLicenseActivation: AppDelegate owns the window, AppKit must not release it.
+        window.isReleasedWhenClosed = false
         window.delegate = self
-        window.contentView = NSHostingController(
+        window.contentViewController = NSHostingController(
             rootView: SettingsView()
                 .environment(\.managedObjectContext, PersistenceController.shared.container.viewContext)
-        ).view
+        )
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
