@@ -253,6 +253,12 @@ jobs:
         shasum -a 256 "Clipso-${{ steps.version.outputs.VERSION }}.dmg" > "Clipso-${{ steps.version.outputs.VERSION }}.dmg.sha256"
         shasum -a 256 "Clipso-${{ steps.version.outputs.VERSION }}.zip" > "Clipso-${{ steps.version.outputs.VERSION }}.zip.sha256"
 
+    - name: Copy DMG under a fixed name
+      run: |
+        # Lets the website link to releases/latest/download/Clipso.dmg, which
+        # always serves the newest release without editing links each time.
+        cp "Clipso-${{ steps.version.outputs.VERSION }}.dmg" Clipso.dmg
+
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
@@ -376,6 +382,24 @@ jobs:
         EOF
         fi
 
+        # Put this version's own notes (RELEASE_vX.Y.Z.md, if committed) under
+        # the title, ahead of the standard install text.
+        NOTES_FILE="RELEASE_v${{ steps.version.outputs.VERSION }}.md"
+        if [ -f "$NOTES_FILE" ]; then
+          {
+            head -n 1 release_body.md
+            echo
+            sed '1{/^# /d}' "$NOTES_FILE"
+            echo
+            echo "---"
+            tail -n +2 release_body.md
+          } > release_body.tmp
+          mv release_body.tmp release_body.md
+          echo "Included $NOTES_FILE in the release notes"
+        else
+          echo "No $NOTES_FILE found; using the standard release text only"
+        fi
+
     - name: Create GitHub Release
       if: github.event_name == 'push'
       uses: softprops/action-gh-release@v1
@@ -385,6 +409,7 @@ jobs:
           Clipso-${{ steps.version.outputs.VERSION }}.dmg.sha256
           Clipso-${{ steps.version.outputs.VERSION }}.zip
           Clipso-${{ steps.version.outputs.VERSION }}.zip.sha256
+          Clipso.dmg
         draft: false
         prerelease: false
         generate_release_notes: true
