@@ -124,8 +124,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func handleStatusItemClick() {
         guard let event = NSApp.currentEvent else { return }
 
-        if event.type == .rightMouseUp {
-            // Right-click: show menu
+        // Right-click, or Control-click, shows the menu
+        if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
             showStatusMenu()
         } else {
             // Left-click: toggle popover
@@ -147,10 +147,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func showStatusMenu() {
         guard let button = statusItem?.button else { return }
 
+        if popover?.isShown == true {
+            popover?.performClose(nil)
+        }
+
+        // Pop the menu up directly under the icon. Assigning statusItem.menu and calling
+        // performClick from inside the click handler is unreliable on recent macOS and
+        // can show nothing at all.
         let menu = buildStatusMenu()
-        statusItem?.menu = menu
-        button.performClick(nil)
-        statusItem?.menu = nil  // Remove menu so left-click works again
+        menu.popUp(positioning: nil,
+                   at: NSPoint(x: 0, y: button.bounds.height + 4),
+                   in: button)
     }
 
     // MARK: - License Menu Setup
@@ -211,6 +218,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         ))
+
+        // Point the item actions at this delegate directly, so they work whether or not
+        // a Clipso window is key when the menu pops up
+        for item in menu.items where item.action != nil && item.action != #selector(NSApplication.terminate(_:)) {
+            item.target = self
+        }
 
         return menu
     }
