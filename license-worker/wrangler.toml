@@ -18,8 +18,8 @@ PADDLE_ENVIRONMENT = "live"          # live | sandbox | both
 PADDLE_WEBHOOK_IP_ALLOWLIST = "on"   # on | off
 SUBSCRIPTION_GRACE_DAYS = "3"
 # License emails (Resend). Both this and the RESEND_API_KEY secret must be set.
-# LICENSE_EMAIL_FROM = "Clipso <licenses@clipso.app>"
-# LICENSE_EMAIL_REPLY_TO = "support@clipso.app"
+LICENSE_EMAIL_FROM = "Clipso <licenses@clipso.app>"
+LICENSE_EMAIL_REPLY_TO = "support@clipso.app"
 
 # Secrets (not in this file):
 #   npx wrangler secret put PADDLE_WEBHOOK_SECRET
