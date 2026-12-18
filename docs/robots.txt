@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /checkout.html
+Disallow: /project-preview.html
+Disallow: /FONT_OPTIMIZATION.html
+Disallow: /SIGNING_SETUP.html
+Disallow: /SOCIAL_SHARING.html
