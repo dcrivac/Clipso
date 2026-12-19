@@ -389,7 +389,8 @@ jobs:
           {
             head -n 1 release_body.md
             echo
-            sed '1{/^# /d}' "$NOTES_FILE"
+            # awk, not sed: macOS sed rejects "1{/^# /d}" without a newline.
+            awk 'NR == 1 && /^# / { next } { print }' "$NOTES_FILE"
             echo
             echo "---"
             tail -n +2 release_body.md
