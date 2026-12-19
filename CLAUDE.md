@@ -18,7 +18,7 @@ The repository holds three separate deliverables:
 | Marketing site | `website/` (source), `docs/` (GitHub Pages deploy) | Static HTML/CSS/JS |
 
 Product identity: bundle `com.crivac.clipso`, scheme and product name `Clipso`, current
-`MARKETING_VERSION` 1.0.3.
+`MARKETING_VERSION` 1.0.4 (build 2).
 
 ---
 
