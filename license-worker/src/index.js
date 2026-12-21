@@ -7,8 +7,10 @@
 //   POST /api/licenses/deactivate  { license_key, device_id }
 //   GET  /api/licenses/:key        admin (Bearer ADMIN_TOKEN)
 //   POST /api/admin/licenses       admin: issue a license by hand
+//   POST /api/admin/licenses/:key/email  admin: (re)send the license email
 //   POST /webhook/paddle           Paddle Billing notifications
 //   GET  /health, /health/ready
+//   scheduled (cron)               retry license emails that failed to send
 //
 // Bindings (wrangler.toml): DB (D1), LICENSE_LIMITER (rate limit, optional).
 // Secrets: PADDLE_WEBHOOK_SECRET, PADDLE_API_KEY (customer.read, for buyer emails),
@@ -435,10 +437,14 @@ async function planEvent(env, event) {
 
         case 'transaction.updated':
             // Delivery order isn't guaranteed; only a completed status changes anything.
+            // Paddle also sends this when a refund is applied to the transaction,
+            // still with status completed, so it must not undo a refund.
             if (data.status !== 'completed') return { statements: [] };
             return {
-                statements: [env.DB.prepare("UPDATE licenses SET status = 'active', updated_at = ? WHERE transaction_id = ?")
-                    .bind(now, data.id)],
+                statements: [env.DB.prepare(
+                    `UPDATE licenses SET status = 'active', updated_at = ?
+                     WHERE transaction_id = ? AND status NOT IN ('refunded', 'chargeback')`,
+                ).bind(now, data.id)],
             };
 
         case 'subscription.activated':
@@ -451,6 +457,10 @@ async function planEvent(env, event) {
 
         case 'subscription.past_due':
             return { statements: [setStatus('past_due', data.id)] };
+
+        case 'adjustment.created':
+        case 'adjustment.updated':
+            return planAdjustment(env, data);
 
         default:
             console.log(`⚠️ Unhandled event type: ${event.event_type}`);
@@ -507,14 +517,79 @@ async function planTransactionCompleted(env, data) {
         statements: [env.DB.prepare(
             `INSERT INTO licenses
              (license_key, email, transaction_id, product_id, price_id, license_type, status, purchased_at, expires_at,
-              paddle_customer_id, paddle_subscription_id, custom_data)
-             VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)
-             ON CONFLICT (transaction_id) DO UPDATE SET status = 'active', updated_at = excluded.updated_at,
+              paddle_customer_id, paddle_subscription_id, custom_data, email_status)
+             VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, 'pending')
+             ON CONFLICT (transaction_id) DO UPDATE SET updated_at = excluded.updated_at,
+                 status = CASE WHEN licenses.status IN ('refunded', 'chargeback') THEN licenses.status ELSE 'active' END,
                  email = CASE WHEN licenses.email = '' THEN excluded.email ELSE licenses.email END`,
         ).bind(licenseKey, email ?? '', data.id, price.product_id ?? '', price.id ?? '', licenseType,
             data.created_at || now, expiresAt, data.customer_id ?? null, data.subscription_id ?? null,
             JSON.stringify(data.custom_data || {}))],
-        afterCommit: email ? () => sendLicenseEmail(env, { email, licenseKey, licenseType, transactionId: data.id }) : null,
+        // Sends now; if that fails (or there is no email yet), the scheduled job retries.
+        afterCommit: () => deliverLicenseEmail(env, licenseKey),
+    };
+}
+
+// Paddle adjustments: refunds, credits and chargebacks against a transaction.
+// Docs: https://developer.paddle.com/webhooks/adjustments/adjustment-updated
+const REVOKING_ADJUSTMENTS = { refund: 'refunded', chargeback: 'chargeback' };
+
+/**
+ * Full when the adjustment says so, or when every line item is refunded in
+ * full: refunding items can arrive with a top-level type of partial. Clipso
+ * sells one item per transaction, so that is the whole purchase.
+ */
+export function isFullRefund(data) {
+    if (data.type === 'full') return true;
+    const items = data.items || [];
+    return items.length > 0 && items.every(item => item.type === 'full');
+}
+
+/**
+ * A full refund or a chargeback revokes the license the transaction paid
+ * for; a reversed chargeback restores it. Partial refunds and credits leave
+ * the license alone. Refunds can arrive as pending_approval first: nothing
+ * changes until Paddle approves them (adjustment.updated).
+ */
+async function planAdjustment(env, data) {
+    const label = `${data.action} ${data.id} (${data.status}, ${data.type ?? 'partial'}) on ${data.transaction_id}`;
+    if (data.status !== 'approved') {
+        console.log(`⚠️ Adjustment not approved yet, no change: ${label}`);
+        return { statements: [] };
+    }
+
+    const restoring = data.action === 'chargeback_reverse';
+    const newStatus = restoring ? 'active' : REVOKING_ADJUSTMENTS[data.action];
+    if (!newStatus) {
+        console.log(`⚠️ Adjustment does not affect licenses: ${label}`);
+        return { statements: [] };
+    }
+    if (data.action === 'refund' && !isFullRefund(data)) {
+        console.log(`⚠️ Partial refund, license stays active: ${label}`);
+        return { statements: [] };
+    }
+
+    // A one-time purchase's license carries its transaction id. A subscription
+    // license carries the first transaction's id, so a refunded renewal is
+    // found through the subscription.
+    const match = 'transaction_id = ? OR (? IS NOT NULL AND paddle_subscription_id = ?)';
+    const sub = data.subscription_id ?? null;
+    const license = await env.DB.prepare(`SELECT license_key, status FROM licenses WHERE ${match}`)
+        .bind(data.transaction_id, sub, sub).first();
+    if (!license) {
+        console.error(`❌ No license for adjustment: ${label}`);
+        return { statements: [] };
+    }
+    if (restoring && license.status !== 'chargeback') {
+        console.log(`⚠️ Chargeback reversed, but license ${license.license_key} is ${license.status}: left as is`);
+        return { statements: [] };
+    }
+
+    console.log(`✅ License ${license.license_key} -> ${newStatus} (${label})`);
+    return {
+        statements: [env.DB.prepare(
+            `UPDATE licenses SET status = ?, updated_at = ? WHERE (${match})${restoring ? " AND status = 'chargeback'" : ''}`,
+        ).bind(newStatus, nowIso(), data.transaction_id, sub, sub)],
     };
 }
 
@@ -533,22 +608,38 @@ async function customerEmail(env, customerId) {
 }
 
 // ============================================================================
-// License email (optional — on when RESEND_API_KEY and LICENSE_EMAIL_FROM are set)
+// License email (on when RESEND_API_KEY and LICENSE_EMAIL_FROM are set)
 // ============================================================================
+// licenses.email_status: 'pending' -> 'sent', or 'failed' after
+// MAX_EMAIL_ATTEMPTS or an error retrying can't fix. Missing settings and
+// Resend 401/403 (bad key, unverified domain) don't count as attempts.
+// Only active licenses are retried, so a refunded buyer isn't sent a dead key. NULL means no email is
+// owed (manual licenses, rows from before migration 0002).
 
-export async function sendLicenseEmail(env, { email, licenseKey, licenseType, transactionId }, fetchImpl = fetch) {
-    if (!env.RESEND_API_KEY || !env.LICENSE_EMAIL_FROM) {
-        console.log('⚠️ License email not sent: RESEND_API_KEY / LICENSE_EMAIL_FROM not configured');
-        return false;
+export const MAX_EMAIL_ATTEMPTS = 10;
+const EMAIL_RETRY_BATCH = 25;
+const EMAIL_RETRY_AFTER_MS = 30 * 60 * 1000;   // between attempts for one license
+const EMAIL_FIRST_RETRY_MS = 5 * 60 * 1000;    // leave the webhook's own send alone
+
+const emailConfigured = env => Boolean(env.RESEND_API_KEY && env.LICENSE_EMAIL_FROM);
+
+/**
+ * Send one license email through Resend.
+ * @returns {Promise<{sent: boolean, error?: string, retryable?: boolean}>}
+ */
+export async function sendLicenseEmail(env, { email, licenseKey, licenseType, deviceLimit = 3, idempotencyKey }, fetchImpl = fetch) {
+    if (!emailConfigured(env)) {
+        return { sent: false, retryable: true, error: 'RESEND_API_KEY / LICENSE_EMAIL_FROM not configured' };
     }
     const plan = { lifetime: 'Lifetime', annual: 'Annual', monthly: 'Monthly' }[licenseType] || licenseType;
+    const macs = deviceLimit === 1 ? '1 Mac' : `${deviceLimit} Macs`;
     const text = [
         'Thanks for buying Clipso Pro.',
         '',
         `Your license key (${plan}): ${licenseKey}`,
         '',
         'To activate: open Clipso from the menu bar, choose Activate License, and paste the key along with this email address.',
-        'You can use it on up to 3 Macs. Keep this email for your records.',
+        `You can use it on up to ${macs}. Keep this email for your records.`,
     ].join('\n');
     try {
         const res = await fetchImpl('https://api.resend.com/emails', {
@@ -557,7 +648,7 @@ export async function sendLicenseEmail(env, { email, licenseKey, licenseType, tr
                 Authorization: `Bearer ${env.RESEND_API_KEY}`,
                 'Content-Type': 'application/json',
                 // Paddle retries can re-run this; Resend drops duplicates by key.
-                'Idempotency-Key': `license-${transactionId}`,
+                'Idempotency-Key': idempotencyKey,
             },
             body: JSON.stringify({
                 from: env.LICENSE_EMAIL_FROM,
@@ -568,15 +659,137 @@ export async function sendLicenseEmail(env, { email, licenseKey, licenseType, tr
             }),
         });
         if (!res.ok) {
-            console.error(`❌ License email failed: HTTP ${res.status} ${await res.text()}`);
-            return false;
+            const error = `Resend HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`;
+            // A bad key or unverified domain is our setup, not this buyer:
+            // keep retrying without using up attempts until it is fixed.
+            if (res.status === 401 || res.status === 403) return { sent: false, retryable: true, setupProblem: true, error };
+            // Other 4xx (e.g. 422, an address Resend rejects) won't get better.
+            const retryable = res.status >= 500 || [408, 409, 429].includes(res.status);
+            return { sent: false, retryable, error };
         }
-        console.log(`✅ License email sent for transaction ${transactionId}`);
-        return true;
+        return { sent: true };
     } catch (err) {
-        console.error('❌ License email failed:', err.message);
-        return false;
+        return { sent: false, retryable: true, error: `Resend request failed: ${err.message}` };
     }
+}
+
+/**
+ * Send the license email for one license and record the outcome. Looks up
+ * the buyer's email first if the license has none yet. A missing
+ * configuration doesn't count as an attempt, so the email still goes out
+ * once it is fixed. Only a pending email is sent unless `force` is set.
+ */
+export async function deliverLicenseEmail(env, licenseKey, { idempotencyKey, force = false } = {}) {
+    const license = await getLicense(env, licenseKey);
+    if (!license) return { sent: false, error: 'License not found' };
+    if (!force && license.email_status !== 'pending') {
+        return { sent: false, skipped: true, error: `No email pending (status ${license.email_status ?? 'none'})` };
+    }
+    if (!emailConfigured(env)) {
+        console.log(`⚠️ License email for ${licenseKey} not sent: RESEND_API_KEY / LICENSE_EMAIL_FROM not configured`);
+        return { sent: false, skipped: true, error: 'Email sending is not configured' };
+    }
+
+    let email = license.email;
+    let result;
+    if (!email) {
+        if (!license.paddle_customer_id || !env.PADDLE_API_KEY) {
+            console.log(`⚠️ License email for ${licenseKey} not sent: no email on file and no way to look it up`);
+            return { sent: false, skipped: true, error: 'No email on file' };
+        }
+        try {
+            email = await customerEmail(env, license.paddle_customer_id);
+            await env.DB.prepare("UPDATE licenses SET email = ?, updated_at = ? WHERE id = ? AND email = ''")
+                .bind(email, nowIso(), license.id).run();
+        } catch (err) {
+            result = { sent: false, retryable: true, error: `Customer lookup failed: ${err.message}` };
+        }
+    }
+
+    result ??= await sendLicenseEmail(env, {
+        email,
+        licenseKey,
+        licenseType: license.license_type,
+        deviceLimit: license.device_limit,
+        idempotencyKey: idempotencyKey ?? `license-${license.transaction_id}`,
+    });
+
+    const now = nowIso();
+    if (result.sent) {
+        console.log(`✅ License email sent for ${licenseKey}`);
+        await env.DB.prepare(
+            `UPDATE licenses SET email_status = 'sent', email_sent_at = ?, email_last_attempt_at = ?,
+                 email_attempts = email_attempts + 1, email_error = NULL WHERE id = ?`,
+        ).bind(now, now, license.id).run();
+    } else if (result.setupProblem) {
+        console.error(`❌ License email for ${licenseKey} failed, check the Resend setup: ${result.error}`);
+        await env.DB.prepare(
+            "UPDATE licenses SET email_last_attempt_at = ?, email_error = ?, email_status = 'pending' WHERE id = ?",
+        ).bind(now, result.error, license.id).run();
+    } else {
+        console.error(`❌ License email for ${licenseKey} failed: ${result.error}`);
+        await env.DB.prepare(
+            `UPDATE licenses SET email_last_attempt_at = ?, email_attempts = email_attempts + 1, email_error = ?,
+                 email_status = CASE WHEN ? OR email_attempts + 1 >= ? THEN 'failed' ELSE 'pending' END
+             WHERE id = ?`,
+        ).bind(now, result.error, result.retryable ? 0 : 1, MAX_EMAIL_ATTEMPTS, license.id).run();
+    }
+    return result;
+}
+
+/** Scheduled job: retry license emails still pending. */
+export async function retryPendingEmails(env, now = Date.now()) {
+    if (!emailConfigured(env)) {
+        console.log('⚠️ License email retry skipped: RESEND_API_KEY / LICENSE_EMAIL_FROM not configured');
+        return { attempted: 0, sent: 0 };
+    }
+    const { results } = await env.DB.prepare(
+        `SELECT license_key FROM licenses
+         WHERE email_status = 'pending' AND status = 'active' AND created_at < ?
+           AND (email_last_attempt_at IS NULL OR email_last_attempt_at < ?)
+         ORDER BY id LIMIT ?`,
+    ).bind(new Date(now - EMAIL_FIRST_RETRY_MS).toISOString(), new Date(now - EMAIL_RETRY_AFTER_MS).toISOString(),
+        EMAIL_RETRY_BATCH).all();
+
+    let sent = 0;
+    for (const { license_key } of results) {
+        try {
+            if ((await deliverLicenseEmail(env, license_key)).sent) sent++;
+        } catch (err) {
+            console.error(`❌ License email retry for ${license_key} errored:`, err);
+        }
+    }
+    if (results.length) console.log(`🔄 License email retry: ${sent}/${results.length} sent`);
+    return { attempted: results.length, sent };
+}
+
+/** Admin: send the license email again, optionally to a corrected address. */
+async function resendLicenseEmail(request, env, licenseKey) {
+    const denied = adminGate(request, env);
+    if (denied) return denied;
+
+    const license = await getLicense(env, licenseKey);
+    if (!license) return json({ success: false, error: 'INVALID_LICENSE', message: 'License key not found' }, 404);
+
+    const body = await readJson(request).catch(() => null);
+    if (body === null) return json({ success: false, error: 'INVALID_JSON', message: 'Request body is not valid JSON' }, 400);
+    if (body.email !== undefined) {
+        const email = String(body.email).trim();
+        if (!email.includes('@')) {
+            return json({ success: false, error: 'MISSING_PARAMETERS', message: 'email must be a valid address' }, 400);
+        }
+        await env.DB.prepare('UPDATE licenses SET email = ?, updated_at = ? WHERE id = ?').bind(email, nowIso(), license.id).run();
+    }
+
+    // A fresh idempotency key: the point is to send again.
+    const result = await deliverLicenseEmail(env, licenseKey, {
+        idempotencyKey: `license-${license.transaction_id}-resend-${Date.now()}`,
+        force: true,
+    });
+    if (result.skipped) return json({ success: false, error: 'EMAIL_NOT_SENT', message: result.error }, 409);
+    if (!result.sent) return json({ success: false, error: 'EMAIL_FAILED', message: result.error }, 502);
+    const { email } = await getLicense(env, licenseKey);
+    return json({ success: true, email });
 }
 
 // ============================================================================
@@ -638,6 +851,9 @@ export default {
 
             if (method === 'POST' && path === '/api/admin/licenses') return createManualLicense(request, env);
 
+            const resend = path.match(/^\/api\/admin\/licenses\/([^/]+)\/email$/);
+            if (method === 'POST' && resend) return resendLicenseEmail(request, env, decodeURIComponent(resend[1]));
+
             const m = path.match(/^\/api\/licenses\/([^/]+)$/);
             if (method === 'GET' && m) return licenseInfo(request, env, decodeURIComponent(m[1]));
 
@@ -646,5 +862,9 @@ export default {
             console.error('❌ Unhandled error:', err);
             return json({ success: false, error: 'INTERNAL_ERROR', message: 'An unexpected error occurred' }, 500);
         }
+    },
+
+    async scheduled(controller, env) {
+        await retryPendingEmails(env, controller.scheduledTime);
     },
 };
