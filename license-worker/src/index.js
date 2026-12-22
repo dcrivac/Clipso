@@ -398,7 +398,7 @@ async function paddleWebhook(request, env, ctx) {
     const inserted = await env.DB.prepare(
         `INSERT OR IGNORE INTO webhook_events (event_id, event_type, transaction_id, customer_id, subscription_id, payload)
          VALUES (?, ?, ?, ?, ?, ?)`,
-    ).bind(eventId, eventType, event.data?.id ?? null, event.data?.customer_id ?? null,
+    ).bind(eventId, eventType, event.data?.transaction_id ?? event.data?.id ?? null, event.data?.customer_id ?? null,
         event.data?.subscription_id ?? null, rawBody).run();
 
     if (!inserted.meta?.changes) {

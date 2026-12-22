@@ -1,0 +1,10 @@
+User-agent: *
+Content-Signal: search=yes, ai-input=yes, ai-train=no
+Allow: /
+Disallow: /checkout.html
+Disallow: /project-preview.html
+Disallow: /FONT_OPTIMIZATION.html
+Disallow: /SIGNING_SETUP.html
+Disallow: /SOCIAL_SHARING.html
+
+Sitemap: https://clipso.app/sitemap.xml

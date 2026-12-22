@@ -66,8 +66,10 @@ struct SettingsView: View {
                             }
                         }
 
-                        Button("Activate License...") {
-                            showLicenseActivation = true
+                        if !licenseManager.isProUser {
+                            Button("Activate License...") {
+                                showLicenseActivation = true
+                            }
                         }
                     }
                     .padding()

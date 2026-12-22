@@ -104,6 +104,13 @@ update_website() {
         return 1
     fi
 
+    # The site links to releases/latest/download/Clipso.dmg, which always
+    # serves the newest release, so there is nothing to rewrite.
+    if grep -q "releases/latest/download/Clipso.dmg" "$WEBSITE_FILE"; then
+        print_success "Download links follow the latest release; nothing to update"
+        return 0
+    fi
+
     # Backup original file
     cp "$WEBSITE_FILE" "$WEBSITE_FILE.backup"
 
@@ -332,8 +339,12 @@ EOF
         git add "$notes_file"
     fi
 
-    git commit -m "Release v${new_version}: Update download links"
-    print_success "Changes committed"
+    if git diff --cached --quiet; then
+        print_success "Nothing to commit; tagging the current commit"
+    else
+        git commit -m "Release v${new_version}: Update download links"
+        print_success "Changes committed"
+    fi
 
     # Step 7: Create and push tag
     echo ""

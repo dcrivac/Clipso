@@ -71,9 +71,9 @@ struct PaddleConfig {
     /// Note: Update these when ready to go live
     static var production: PaddleEnvironment {
         PaddleEnvironment(
-            vendorID: "live_fc98babc1d8bb9e39a3482fd2bc",
-            lifetimePriceID: "pri_01kfqf26bqncwbr7nvrg445esy", // Lifetime: one-time $29.99
-            annualPriceID: "pri_01kfqf40kc2jn9cgx9a6naenk7", // Annual: $7.99/year subscription
+            vendorID: "live_aa35ebdd803252fcf6404ba862b",
+            lifetimePriceID: "pri_01ma10nx386151jhfpkawewq7j", // Lifetime: one-time $29.99
+            annualPriceID: "pri_01ma10nx5we9gxmx4n1pcq14dd", // Annual: $7.99/year subscription, no trial
             apiKey: "", // API key should be loaded from secure source
             useSandbox: false
         )

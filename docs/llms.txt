@@ -1,0 +1,25 @@
+# Clipso
+
+> Clipso is a clipboard manager for Mac (macOS 13.0+) that finds clipboard items by meaning, not just keywords, and groups related items into projects automatically. All processing happens on the Mac with Apple's on-device ML frameworks: no cloud sync, no telemetry. It is open source.
+
+- Free: 250 clipboard items kept 30 days, keyword search, OCR, smart categorization, AES-256 encryption, global hotkey ⌘⇧V.
+- Pro: adds AI semantic search, automatic context (project) detection, unlimited items and retention. $7.99/year, or $29.99 lifetime as a launch offer. 30-day money-back guarantee.
+
+## Docs
+
+- [Homepage](https://clipso.app/): features, pricing and comparison with other clipboard managers
+- [README on GitHub](https://github.com/dcrivac/Clipso#readme): installation, building from source, contributing
+- [Download Clipso 1.0.3 (DMG)](https://github.com/dcrivac/Clipso/releases/download/v1.0.3/Clipso-1.0.3.dmg)
+- [Report an issue](https://github.com/dcrivac/Clipso/issues)
+
+## Policies
+
+- [Privacy Policy](https://clipso.app/privacy-policy.html)
+- [Terms of Service](https://clipso.app/terms.html)
+- [Refund Policy](https://clipso.app/refund-policy.html)
+
+## Optional
+
+- [Introducing Clipso](https://clipso.app/blog/product-launch.html)
+- [How semantic search works on-device](https://clipso.app/blog/technical-deep-dive.html)
+- [Privacy manifesto](https://clipso.app/blog/privacy-manifesto.html)

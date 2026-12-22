@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Clipso Pro - Checkout</title>
     <script src="https://cdn.paddle.com/paddle/v2/paddle.js"></script>
+    <script src="paddle-config.js"></script>
     <style>
         body {
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -44,19 +45,30 @@
     <script>
         // Get price ID from URL parameter
         const urlParams = new URLSearchParams(window.location.search);
-        const priceId = urlParams.get('price_id');
+        const config = window.CLIPSO_PADDLE;
+        const plans = { lifetime: config.lifetimePriceId, annual: config.annualPriceId };
+        const requested = urlParams.get('price_id') || urlParams.get('plan');
+        // Accept a current price ID, a plan name, or a price ID from an older app build.
+        let priceId = null;
+        if (requested === config.lifetimePriceId || requested === config.annualPriceId) {
+            priceId = requested;
+        } else if (plans[requested]) {
+            priceId = plans[requested];
+        } else if (config.legacyPriceIds[requested]) {
+            priceId = plans[config.legacyPriceIds[requested]];
+        }
 
         if (!priceId) {
             document.querySelector('.loading').innerHTML = `
                 <h2>Error</h2>
-                <p>No price specified. Please return to the app and try again.</p>
+                <p>That plan wasn't found. Please return to the app or <a href="/#pricing" style="color:white">pick a plan on clipso.app</a>.</p>
             `;
         } else {
             // Initialize Paddle.js with the live client-side token.
             // Paddle.Setup() is deprecated; Paddle.Initialize() replaces it.
             // No Paddle.Environment.set() call: live is the default.
             Paddle.Initialize({
-                token: 'live_fc98babc1d8bb9e39a3482fd2bc',
+                token: config.token,
 
                 eventCallback: function(data) {
                     if (data.name === "checkout.completed") {

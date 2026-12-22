@@ -17,8 +17,8 @@ struct PaddleConfig {
     static let checkoutPageURL = "https://clipso.app/checkout.html"
 
     // Production Paddle price IDs from Catalog → Products
-    static let lifetimePriceID = "pri_01kfqf26bqncwbr7nvrg445esy"  // Lifetime: $29.99 one-time
-    static let annualPriceID = "pri_01kfqf40kc2jn9cgx9a6naenk7"    // Annual: $7.99/year
+    static let lifetimePriceID = "pri_01ma10nx386151jhfpkawewq7j"  // Lifetime: $29.99 one-time
+    static let annualPriceID = "pri_01ma10nx5we9gxmx4n1pcq14dd"    // Annual: $7.99/year
 
     // Prices shown in the app. Keep in step with the Paddle prices above.
     static let lifetimePriceLabel = "$29.99"
@@ -326,9 +326,9 @@ class LicenseManager: ObservableObject {
         }
 
         if !valid {
-            // License is no longer valid, deactivate
+            // License is no longer valid. performRevalidation() deactivates it on the
+            // main actor; doing it here would change @Published state off the main thread.
             print("⚠️ License validation failed, deactivating")
-            deactivateLicense()
             throw LicenseError.validationFailed
         }
 
@@ -383,7 +383,9 @@ class LicenseManager: ObservableObject {
             await checkAndRevalidate()
         }
 
-        // Set up timer to check every day
+        // Set up timer to check every day (replacing any earlier one, so activating
+        // again after launch doesn't leave two timers running)
+        revalidationTimer?.invalidate()
         revalidationTimer = Timer.scheduledTimer(withTimeInterval: 24 * 60 * 60, repeats: true) { [weak self] _ in
             Task { [weak self] in
                 await self?.checkAndRevalidate()
@@ -528,7 +530,8 @@ class LicenseManager: ObservableObject {
 import SwiftUI
 
 struct LicenseActivationView: View {
-    @StateObject private var licenseManager = LicenseManager.shared
+    // The shared singleton is owned elsewhere, so observe it rather than own it
+    @ObservedObject private var licenseManager = LicenseManager.shared
     @Environment(\.dismiss) var dismiss
     @State private var licenseKey = ""
     @State private var email = ""
@@ -536,11 +539,66 @@ struct LicenseActivationView: View {
     @State private var errorMessage: String?
     @State private var showSuccess = false
 
+    // Set when the view is hosted in an NSWindow, where dismiss() has no effect
+    var onClose: (() -> Void)? = nil
+
+    private func close() {
+        dismiss()
+        onClose?()
+    }
+
     var body: some View {
+        Group {
+            if licenseManager.isProUser {
+                activatedView
+            } else {
+                activationForm
+            }
+        }
+        .padding(30)
+        .frame(width: 500)
+        .alert("License Activated!", isPresented: $showSuccess) {
+            Button("OK") { close() }
+        } message: {
+            Text("Your Pro features have been activated!")
+        }
+    }
+
+    // MARK: - Already Activated
+
+    private var activatedView: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "checkmark.seal.fill")
+                .font(.system(size: 44))
+                .foregroundColor(.green)
+
+            Text("Clipso Pro is active")
+                .font(.title2)
+                .fontWeight(.bold)
+
+            VStack(spacing: 4) {
+                Text(licenseManager.licenseType.rawValue.capitalized)
+                    .foregroundColor(.secondary)
+                if let email = licenseManager.licenseEmail {
+                    Text(email)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            Button("Done") { close() }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+        }
+    }
+
+    // MARK: - Activation Form
+
+    private var activationForm: some View {
         VStack(spacing: 20) {
             HStack {
                 Spacer()
-                Button(action: { dismiss() }) {
+                Button(action: { close() }) {
                     Image(systemName: "xmark.circle.fill")
                         .font(.title2)
                         .foregroundColor(.secondary)
@@ -602,13 +660,6 @@ struct LicenseActivationView: View {
                 }
                 .buttonStyle(.bordered)
             }
-        }
-        .padding(30)
-        .frame(width: 500)
-        .alert("License Activated!", isPresented: $showSuccess) {
-            Button("OK") { dismiss() }
-        } message: {
-            Text("Your Pro features have been activated!")
         }
     }
 
