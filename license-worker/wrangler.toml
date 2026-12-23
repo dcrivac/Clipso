@@ -27,6 +27,10 @@ LICENSE_EMAIL_REPLY_TO = "support@clipso.app"
 #   npx wrangler secret put ADMIN_TOKEN
 #   npx wrangler secret put RESEND_API_KEY   (optional, for license emails)
 
+# Hourly: retry license emails that failed to send (src/index.js scheduled()).
+[triggers]
+crons = [ "17 * * * *" ]
+
 [[d1_databases]]
 binding = "DB"
 database_name = "clipso-licenses"

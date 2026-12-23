@@ -1,7 +1,7 @@
 // Minimal Cloudflare D1 stand-in over node:sqlite, enough for these tests:
 // prepare().bind().first()/all()/run() and atomic batch().
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 
 class Stmt {
     constructor(db, sql, params = []) { this.db = db; this.sql = sql; this.params = params; }
@@ -25,7 +25,10 @@ class Stmt {
 export function createD1() {
     const db = new DatabaseSync(':memory:');
     db.exec('PRAGMA foreign_keys = ON;');
-    db.exec(readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8'));
+    const dir = new URL('../migrations/', import.meta.url);
+    for (const f of readdirSync(dir).filter(f => f.endsWith('.sql')).sort()) {
+        db.exec(readFileSync(new URL(f, dir), 'utf8'));
+    }
     return {
         _db: db,
         prepare(sql) { return new Stmt(db, sql); },

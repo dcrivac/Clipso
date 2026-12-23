@@ -11,14 +11,23 @@ as `https://api.clipso.app` points here.
 | `POST /api/licenses/deactivate` | Free a device slot |
 | `GET /api/licenses/:key` | Admin: license + devices (`Authorization: Bearer $ADMIN_TOKEN`) |
 | `POST /api/admin/licenses` | Admin: issue a key by hand (`{"email": "...", "license_type": "lifetime"}`) |
+| `POST /api/admin/licenses/:key/email` | Admin: send the license email again, optionally to `{"email": "..."}` |
 | `POST /webhook/paddle` | Paddle Billing notifications (IP allowlist + signature + idempotency) |
 | `GET /health`, `GET /health/ready` | Liveness, and a D1 check |
+| Cron, hourly at :17 | Retries license emails that failed to send |
 
 Paddle events handled: `transaction.completed` (new key, or renewal extends the
 existing key), `transaction.updated` (completed only), `subscription.activated`,
-`subscription.canceled`, `subscription.past_due`, `adjustment.created` and
-`adjustment.updated` (an approved full refund or a chargeback revokes the key;
-a reversed chargeback restores it; partial refunds and credits keep it).
+`subscription.canceled`, `subscription.past_due`, and `adjustment.created` /
+`adjustment.updated`:
+
+- An approved **full refund** (or one refunding every line item in full) sets the license to `refunded`; a **chargeback**
+  sets it to `chargeback`. Either makes `/validate` return `valid: false`, and
+  the app turns Pro off at its next revalidation (within 7 days).
+- A `chargeback_reverse` puts a `chargeback` license back to `active`.
+- Refunds waiting for approval, rejected refunds, partial refunds and credits
+  change nothing.
+- Refunding a subscription renewal revokes that subscription's license.
 
 ## One-time setup
 
@@ -100,6 +109,24 @@ The sending domain must be verified in Resend (it gives you DNS records to add).
 Sends use the Paddle transaction id as an idempotency key, so webhook retries
 don't email twice.
 
+Each license records its email in `email_status`: `pending` until it is sent,
+then `sent`, or `failed` after 10 attempts or an address Resend rejects. The
+webhook sends straight away; if that fails, the hourly cron retries it (it also
+looks up the email for a license saved without one, once `PADDLE_API_KEY` is
+set). Missing Resend settings and Resend 401/403 (bad key, unverified
+domain) don't use up attempts, and refunded licenses aren't retried. Licenses from before
+migration 0002, and manual ones, have no status and are never sent
+automatically.
+
+```bash
+# Licenses whose email hasn't gone out
+npx wrangler d1 execute clipso-licenses --remote --command "SELECT license_key, email, email_status, email_attempts, email_error FROM licenses WHERE email_status <> 'sent'"
+# Send one again (optionally to a corrected address)
+curl -X POST https://api.clipso.app/api/admin/licenses/CLIPSO-XXXX-XXXX-XXXX-XXXX/email \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"email":"buyer@example.com"}'
+```
+
 ## Handy commands
 
 ```bash
@@ -116,5 +143,6 @@ curl -X POST https://api.clipso.app/api/admin/licenses \
 cp .dev.vars.example .dev.vars
 npm run migrate:local
 npm run dev        # http://localhost:8787
+npx wrangler dev --test-scheduled   # then: curl "http://localhost:8787/cdn-cgi/local/scheduled"
 npm test           # node:test against the real schema on SQLite
 ```

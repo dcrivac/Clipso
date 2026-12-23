@@ -1,7 +1,7 @@
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac, createHash } from 'node:crypto';
-import worker, { generateLicenseKey, subscriptionExpiry, sendLicenseEmail } from '../src/index.js';
+import worker, { generateLicenseKey, subscriptionExpiry, sendLicenseEmail, retryPendingEmails, MAX_EMAIL_ATTEMPTS } from '../src/index.js';
 import { verifyPaddleSignature, parseCidr, ipInList, createAllowlist, endpointsFor, fetchCustomerEmail } from '../src/paddle.js';
 import { createD1 } from './d1-shim.js';
 
@@ -367,7 +367,7 @@ describe('Paddle webhook', () => {
         const env = makeEnv();
         await sendEvent(env, txnEvent({ txn: 'txn_r' }));
         await sendEvent(env, { ...adj('cb', { action: 'chargeback', type: 'full', status: 'approved' }), event_type: 'adjustment.created' });
-        assert.equal(await statusOf(env), 'refunded');
+        assert.equal(await statusOf(env), 'chargeback');
         await sendEvent(env, { ...adj('cbr', { action: 'chargeback_reverse', type: 'full', status: 'approved' }), event_type: 'adjustment.created' });
         assert.equal(await statusOf(env), 'active');
     });
@@ -497,22 +497,24 @@ describe('Customer lookup', () => {
 });
 
 describe('License email', () => {
-    test('skipped when not configured', async () => {
-        assert.equal(await sendLicenseEmail({}, { email: 'a@b.c', licenseKey: 'K', licenseType: 'lifetime', transactionId: 't' }, () => { throw new Error('no'); }), false);
+    test('not sent when not configured', async () => {
+        const r = await sendLicenseEmail({}, { email: 'a@b.c', licenseKey: 'K', licenseType: 'lifetime', idempotencyKey: 't' }, () => { throw new Error('no'); });
+        assert.equal(r.sent, false);
     });
     test('sends via Resend with an idempotency key', async () => {
         let seen;
-        const ok = await sendLicenseEmail(
+        const r = await sendLicenseEmail(
             { RESEND_API_KEY: 're_x', LICENSE_EMAIL_FROM: 'Clipso <licenses@clipso.app>' },
-            { email: 'a@b.c', licenseKey: 'CLIPSO-1', licenseType: 'annual', transactionId: 'txn_9' },
+            { email: 'a@b.c', licenseKey: 'CLIPSO-1', licenseType: 'annual', deviceLimit: 5, idempotencyKey: 'license-txn_9' },
             async (url, init) => { seen = { url, init }; return { ok: true, status: 200, text: async () => '' }; },
         );
-        assert.equal(ok, true);
+        assert.equal(r.sent, true);
         assert.equal(seen.url, 'https://api.resend.com/emails');
         assert.equal(seen.init.headers['Idempotency-Key'], 'license-txn_9');
         const body = JSON.parse(seen.init.body);
         assert.deepEqual(body.to, ['a@b.c']);
         assert.match(body.text, /CLIPSO-1/);
+        assert.match(body.text, /up to 5 Macs/);
     });
     test('a purchase looks up the buyer, then emails the key after the license is saved', async () => {
         const sent = [];
@@ -534,5 +536,356 @@ describe('License email', () => {
         assert.deepEqual(sent[0].to, ['buyer@example.com']);
         const lic = await env.DB.prepare("SELECT license_key FROM licenses WHERE transaction_id = 'txn_mail'").first();
         assert.match(sent[0].text, new RegExp(lic.license_key));
+    });
+});
+
+// ---------------------------------------------------------------------------
+
+const MAIL_ENV = { RESEND_API_KEY: 're_x', LICENSE_EMAIL_FROM: 'Clipso <licenses@clipso.app>' };
+
+/** Run a webhook and wait for its after-commit work (the license email). */
+async function sendEventAndWait(env, event) {
+    const pending = [];
+    const raw = JSON.stringify(event);
+    const res = await worker.fetch(new Request('https://api.clipso.app/webhook/paddle', {
+        method: 'POST', body: raw, headers: { 'Paddle-Signature': sign(raw) },
+    }), env, { waitUntil: p => pending.push(p) });
+    await Promise.all(pending);
+    return res;
+}
+
+/** Paddle + Resend stand-in. resend(n) gives the nth send's HTTP status (default 200). */
+function mailFetch({ email = 'buyer@example.com', resend = () => 200, sent = [] } = {}) {
+    const lookup = paddleCustomer(email);
+    return async (url, init) => {
+        if (url === 'https://api.resend.com/emails') {
+            const status = resend(sent.length);
+            sent.push({ body: JSON.parse(init.body), key: init.headers['Idempotency-Key'], status });
+            return { status, body: status === 200 ? { id: 'em_1' } : { message: 'nope' } };
+        }
+        return lookup(url);
+    };
+}
+
+const licenseRow = (env, txn) => env.DB.prepare('SELECT * FROM licenses WHERE transaction_id = ?').bind(txn).first();
+const LATER = () => Date.now() + 2 * 60 * 60 * 1000; // past both retry delays
+
+describe('License email delivery and retry', () => {
+    test('a successful send is recorded', async () => {
+        const env = makeEnv({ PADDLE_API_KEY: 'k', ...MAIL_ENV });
+        const sent = [];
+        await withFetch(mailFetch({ sent }), () => sendEventAndWait(env, txnEvent({ txn: 'txn_ok' })));
+        const lic = await licenseRow(env, 'txn_ok');
+        assert.equal(sent.length, 1);
+        assert.equal(lic.email_status, 'sent');
+        assert.equal(lic.email_attempts, 1);
+        assert.ok(lic.email_sent_at);
+    });
+
+    test('a failed send stays pending and the scheduled job sends it', async () => {
+        const env = makeEnv({ PADDLE_API_KEY: 'k', ...MAIL_ENV });
+        const sent = [];
+        await withFetch(mailFetch({ sent, resend: n => (n === 0 ? 503 : 200) }), async () => {
+            const res = await sendEventAndWait(env, txnEvent({ txn: 'txn_flaky' }));
+            assert.equal(res.status, 200, 'the webhook itself still succeeds');
+            let lic = await licenseRow(env, 'txn_flaky');
+            assert.equal(lic.email_status, 'pending');
+            assert.equal(lic.email_attempts, 1);
+            assert.match(lic.email_error, /HTTP 503/);
+
+            // Too soon after the last attempt: left alone.
+            assert.equal((await retryPendingEmails(env)).attempted, 0);
+
+            await worker.scheduled({ scheduledTime: LATER(), cron: '17 * * * *' }, env, ctx);
+            lic = await licenseRow(env, 'txn_flaky');
+            assert.equal(lic.email_status, 'sent');
+            assert.equal(lic.email_attempts, 2);
+            assert.equal(lic.email_error, null);
+        });
+        assert.equal(sent.length, 2);
+        assert.equal(sent[1].key, 'license-txn_flaky', 'retries reuse the idempotency key');
+    });
+
+    test('an address Resend rejects fails at once, without retries', async () => {
+        const env = makeEnv({ PADDLE_API_KEY: 'k', ...MAIL_ENV });
+        await withFetch(mailFetch({ resend: () => 422 }), () => sendEventAndWait(env, txnEvent({ txn: 'txn_422' })));
+        assert.equal((await licenseRow(env, 'txn_422')).email_status, 'failed');
+        assert.equal((await retryPendingEmails(env, LATER())).attempted, 0);
+    });
+
+    test('a sending-domain or API key problem (403) is retried', async () => {
+        const env = makeEnv({ PADDLE_API_KEY: 'k', ...MAIL_ENV });
+        await withFetch(mailFetch({ resend: n => (n === 0 ? 403 : 200) }), async () => {
+            await sendEventAndWait(env, txnEvent({ txn: 'txn_403' }));
+            const lic = await licenseRow(env, 'txn_403');
+            assert.equal(lic.email_status, 'pending');
+            assert.equal(lic.email_attempts, 0, 'a setup problem does not use up attempts');
+            assert.match(lic.email_error, /HTTP 403/);
+            await retryPendingEmails(env, LATER());
+        });
+        assert.equal((await licenseRow(env, 'txn_403')).email_status, 'sent');
+    });
+
+    test(`gives up after ${MAX_EMAIL_ATTEMPTS} attempts`, async () => {
+        const env = makeEnv({ PADDLE_API_KEY: 'k', ...MAIL_ENV });
+        await withFetch(mailFetch({ resend: () => 500 }), async () => {
+            await sendEventAndWait(env, txnEvent({ txn: 'txn_down' }));
+            for (let i = 1; i < MAX_EMAIL_ATTEMPTS + 3; i++) {
+                await env.DB.prepare("UPDATE licenses SET email_last_attempt_at = '2000-01-01T00:00:00.000Z'").run();
+                await retryPendingEmails(env, LATER());
+            }
+        });
+        const lic = await licenseRow(env, 'txn_down');
+        assert.equal(lic.email_status, 'failed');
+        assert.equal(lic.email_attempts, MAX_EMAIL_ATTEMPTS);
+    });
+
+    test('missing configuration does not use up attempts', async () => {
+        const env = makeEnv({ PADDLE_API_KEY: 'k' });
+        await withFetch(mailFetch(), async () => {
+            await sendEventAndWait(env, txnEvent({ txn: 'txn_cfg' }));
+            assert.equal((await retryPendingEmails(env, LATER())).attempted, 0);
+        });
+        let lic = await licenseRow(env, 'txn_cfg');
+        assert.equal(lic.email_status, 'pending');
+        assert.equal(lic.email_attempts, 0);
+
+        Object.assign(env, MAIL_ENV);
+        await withFetch(mailFetch(), () => retryPendingEmails(env, LATER()));
+        lic = await licenseRow(env, 'txn_cfg');
+        assert.equal(lic.email_status, 'sent');
+    });
+
+    test('a license saved without an email gets it looked up and sent later', async () => {
+        const env = makeEnv(MAIL_ENV); // no PADDLE_API_KEY at purchase time
+        await withFetch(mailFetch(), () => sendEventAndWait(env, txnEvent({ txn: 'txn_noemail' })));
+        let lic = await licenseRow(env, 'txn_noemail');
+        assert.equal(lic.email, '');
+        assert.equal(lic.email_status, 'pending');
+
+        env.PADDLE_API_KEY = 'k';
+        const sent = [];
+        await withFetch(mailFetch({ email: 'found@example.com', sent }), () => retryPendingEmails(env, LATER()));
+        lic = await licenseRow(env, 'txn_noemail');
+        assert.equal(lic.email, 'found@example.com');
+        assert.equal(lic.email_status, 'sent');
+        assert.deepEqual(sent[0].body.to, ['found@example.com']);
+    });
+
+    test('a sent email is not sent again when the purchase is reprocessed', async () => {
+        const env = makeEnv({ PADDLE_API_KEY: 'k', ...MAIL_ENV });
+        const sent = [];
+        const ev = txnEvent({ txn: 'txn_once' });
+        await withFetch(mailFetch({ sent }), async () => {
+            await sendEventAndWait(env, ev);
+            await env.DB.prepare('UPDATE webhook_events SET processed = 0 WHERE event_id = ?').bind(ev.event_id).run();
+            await sendEventAndWait(env, ev);
+            await retryPendingEmails(env, LATER());
+        });
+        assert.equal(sent.length, 1);
+    });
+
+    test('a refunded license is not emailed by the retry job', async () => {
+        const env = makeEnv({ PADDLE_API_KEY: 'k', ...MAIL_ENV });
+        const sent = [];
+        await withFetch(mailFetch({ sent, resend: n => (n === 0 ? 500 : 200) }), async () => {
+            await sendEventAndWait(env, txnEvent({ txn: 'txn_rf' }));
+            await sendEvent(env, adjustmentEvent({ txn: 'txn_rf' }));
+            assert.equal((await retryPendingEmails(env, LATER())).attempted, 0);
+        });
+        assert.equal(sent.length, 1);
+    });
+
+    test('licenses with no email owed are never picked up', async () => {
+        const env = makeEnv(MAIL_ENV);
+        await seedLicense(env); // email_status NULL, like rows from before migration 0002
+        await withFetch(() => { throw new Error('must not send'); }, async () => {
+            assert.equal((await retryPendingEmails(env, LATER())).attempted, 0);
+        });
+    });
+});
+
+describe('Admin: resend license email', () => {
+    const resend = (env, key, body, token = ADMIN) =>
+        call(env, 'POST', `/api/admin/licenses/${key}/email`, { body, headers: { Authorization: `Bearer ${token}` } });
+
+    test('needs the admin token', async () => {
+        const env = makeEnv(MAIL_ENV);
+        const key = await seedLicense(env);
+        assert.equal((await resend(env, key, {}, 'wrong')).status, 401);
+    });
+
+    test('404 for an unknown key', async () => {
+        assert.equal((await resend(makeEnv(MAIL_ENV), 'CLIPSO-NOPE', {})).status, 404);
+    });
+
+    test('sends again, to a corrected address, with a fresh idempotency key', async () => {
+        const env = makeEnv(MAIL_ENV);
+        const key = await seedLicense(env);
+        const sent = [];
+        const r = await withFetch(mailFetch({ sent }), () => resend(env, key, { email: 'new@example.com' }));
+        assert.equal(r.status, 200);
+        assert.equal(r.body.email, 'new@example.com');
+        assert.deepEqual(sent[0].body.to, ['new@example.com']);
+        assert.match(sent[0].key, /^license-t_CLIPSO-AAAA-BBBB-CCCC-DDDD-resend-\d+$/);
+        const lic = await getLicenseRow(env, key);
+        assert.equal(lic.email_status, 'sent');
+    });
+
+    test('reports a failed send', async () => {
+        const env = makeEnv(MAIL_ENV);
+        const key = await seedLicense(env);
+        const r = await withFetch(mailFetch({ resend: () => 500 }), () => resend(env, key, {}));
+        assert.equal(r.status, 502);
+        assert.equal(r.body.error, 'EMAIL_FAILED');
+    });
+
+    test('409 when email sending is not configured', async () => {
+        const env = makeEnv();
+        const key = await seedLicense(env);
+        assert.equal((await resend(env, key, {})).status, 409);
+    });
+
+    test('400 for an invalid address', async () => {
+        const env = makeEnv(MAIL_ENV);
+        const key = await seedLicense(env);
+        assert.equal((await resend(env, key, { email: 'nope' })).status, 400);
+    });
+});
+
+const getLicenseRow = (env, key) => env.DB.prepare('SELECT * FROM licenses WHERE license_key = ?').bind(key).first();
+
+// ---------------------------------------------------------------------------
+
+let adj = 0;
+function adjustmentEvent({ txn, sub = null, action = 'refund', status = 'approved', type = 'full', eventType = 'adjustment.created', id } = {}) {
+    adj++;
+    return {
+        event_id: `evt_adj_${adj}`,
+        event_type: eventType,
+        data: {
+            id: id ?? `adj_${adj}`,
+            action,
+            type,
+            status,
+            transaction_id: txn,
+            subscription_id: sub,
+            customer_id: 'ctm_01buyer',
+            reason: 'requested by customer',
+            currency_code: 'USD',
+            items: [],
+        },
+    };
+}
+
+const statusOf = async (env, txn) => (await licenseRow(env, txn))?.status;
+
+describe('Refunds and chargebacks', () => {
+    test('a full approved refund revokes the license, and validate then fails', async () => {
+        const env = makeEnv();
+        await sendEvent(env, txnEvent({ txn: 'txn_ref' }));
+        const { license_key } = await licenseRow(env, 'txn_ref');
+        await call(env, 'POST', '/api/licenses/activate', { body: { license_key, device_id: 'mac-1' } });
+
+        const r = await sendEvent(env, adjustmentEvent({ txn: 'txn_ref' }));
+        assert.equal(r.status, 200);
+        assert.equal(await statusOf(env, 'txn_ref'), 'refunded');
+
+        const v = await call(env, 'POST', '/api/licenses/validate', { body: { license_key, device_id: 'mac-1' } });
+        assert.equal(v.body.valid, false);
+    });
+
+    test('a refund waiting for approval changes nothing until Paddle approves it', async () => {
+        const env = makeEnv();
+        await sendEvent(env, txnEvent({ txn: 'txn_pend' }));
+        await sendEvent(env, adjustmentEvent({ txn: 'txn_pend', status: 'pending_approval', id: 'adj_p' }));
+        assert.equal(await statusOf(env, 'txn_pend'), 'active');
+        await sendEvent(env, adjustmentEvent({ txn: 'txn_pend', status: 'approved', id: 'adj_p', eventType: 'adjustment.updated' }));
+        assert.equal(await statusOf(env, 'txn_pend'), 'refunded');
+    });
+
+    test('refunding every line item in full counts as a full refund', async () => {
+        const env = makeEnv();
+        await sendEvent(env, txnEvent({ txn: 'txn_items' }));
+        const ev = adjustmentEvent({ txn: 'txn_items', type: 'partial' });
+        ev.data.items = [{ id: 'adjitm_1', item_id: 'txnitm_1', type: 'full', amount: null }];
+        await sendEvent(env, ev);
+        assert.equal(await statusOf(env, 'txn_items'), 'refunded');
+    });
+
+    test('a partial or tax-only item refund leaves the license active', async () => {
+        const env = makeEnv();
+        await sendEvent(env, txnEvent({ txn: 'txn_pitem' }));
+        for (const type of ['partial', 'tax']) {
+            const ev = adjustmentEvent({ txn: 'txn_pitem', type: 'partial' });
+            ev.data.items = [{ id: 'adjitm_1', item_id: 'txnitm_1', type, amount: '100' }];
+            await sendEvent(env, ev);
+        }
+        assert.equal(await statusOf(env, 'txn_pitem'), 'active');
+    });
+
+    test('reprocessing the purchase does not undo a refund', async () => {
+        const env = makeEnv();
+        const ev = txnEvent({ txn: 'txn_rp' });
+        await sendEvent(env, ev);
+        await sendEvent(env, adjustmentEvent({ txn: 'txn_rp' }));
+        await env.DB.prepare('UPDATE webhook_events SET processed = 0 WHERE event_id = ?').bind(ev.event_id).run();
+        await sendEvent(env, ev);
+        assert.equal(await statusOf(env, 'txn_rp'), 'refunded');
+    });
+
+    test('a rejected refund leaves the license active', async () => {
+        const env = makeEnv();
+        await sendEvent(env, txnEvent({ txn: 'txn_rej' }));
+        await sendEvent(env, adjustmentEvent({ txn: 'txn_rej', status: 'rejected', eventType: 'adjustment.updated' }));
+        assert.equal(await statusOf(env, 'txn_rej'), 'active');
+    });
+
+    test('partial refunds and credits leave the license active', async () => {
+        const env = makeEnv();
+        await sendEvent(env, txnEvent({ txn: 'txn_part' }));
+        await sendEvent(env, adjustmentEvent({ txn: 'txn_part', type: 'partial' }));
+        await sendEvent(env, adjustmentEvent({ txn: 'txn_part', action: 'credit' }));
+        await sendEvent(env, adjustmentEvent({ txn: 'txn_part', action: 'chargeback_warning' }));
+        assert.equal(await statusOf(env, 'txn_part'), 'active');
+    });
+
+    test('transaction.updated after a refund does not reactivate the license', async () => {
+        const env = makeEnv();
+        await sendEvent(env, txnEvent({ txn: 'txn_ru' }));
+        await sendEvent(env, adjustmentEvent({ txn: 'txn_ru' }));
+        await sendEvent(env, { event_id: 'evt_ru', event_type: 'transaction.updated', data: { id: 'txn_ru', status: 'completed' } });
+        assert.equal(await statusOf(env, 'txn_ru'), 'refunded');
+    });
+
+    test('refunding a renewal revokes the subscription license', async () => {
+        const env = makeEnv();
+        await sendEvent(env, txnEvent({ txn: 'txn_s1', sub: 'sub_r', interval: 'year', endsAt: '2027-12-12T10:00:00Z' }));
+        await sendEvent(env, txnEvent({ txn: 'txn_s2', sub: 'sub_r', interval: 'year', endsAt: '2028-12-12T10:00:00Z' }));
+        await sendEvent(env, adjustmentEvent({ txn: 'txn_s2', sub: 'sub_r' }));
+        assert.equal(await statusOf(env, 'txn_s1'), 'refunded');
+    });
+
+    test('a chargeback revokes; its reversal restores', async () => {
+        const env = makeEnv();
+        await sendEvent(env, txnEvent({ txn: 'txn_cb' }));
+        await sendEvent(env, adjustmentEvent({ txn: 'txn_cb', action: 'chargeback', type: 'partial' }));
+        assert.equal(await statusOf(env, 'txn_cb'), 'chargeback');
+        await sendEvent(env, adjustmentEvent({ txn: 'txn_cb', action: 'chargeback_reverse' }));
+        assert.equal(await statusOf(env, 'txn_cb'), 'active');
+    });
+
+    test('a chargeback reversal does not undo a refund', async () => {
+        const env = makeEnv();
+        await sendEvent(env, txnEvent({ txn: 'txn_cbr' }));
+        await sendEvent(env, adjustmentEvent({ txn: 'txn_cbr' }));
+        await sendEvent(env, adjustmentEvent({ txn: 'txn_cbr', action: 'chargeback_reverse' }));
+        assert.equal(await statusOf(env, 'txn_cbr'), 'refunded');
+    });
+
+    test('an adjustment for an unknown transaction is accepted and changes nothing', async () => {
+        const env = makeEnv();
+        const r = await sendEvent(env, adjustmentEvent({ txn: 'txn_ghost' }));
+        assert.equal(r.status, 200);
     });
 });
