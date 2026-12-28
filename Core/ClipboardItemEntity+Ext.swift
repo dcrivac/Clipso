@@ -46,12 +46,22 @@ extension ClipboardItemEntity {
     func encryptLegacyImage() -> Bool {
         guard isEncrypted else { return true }
         if hasUnencryptedImage, let data = imageData {
-            guard let encrypted = EncryptionHelper.encryptImage(data) else { return false }
+            guard let encrypted = EncryptionHelper.encryptRepeatably(data) else { return false }
             imageData = encrypted
         }
         if let text = ocrText, !text.hasPrefix(Self.encryptedOCRPrefix) {
             return setOCRText(text)
         }
+        return true
+    }
+
+    /// Re-encrypts text from earlier versions, which gave different bytes each time, so that
+    /// duplicates match. Leaves text it can't decrypt alone.
+    func makeEncryptedTextRepeatable() -> Bool {
+        guard EncryptionHelper.isKeyAvailable else { return false }
+        guard isEncrypted, let data = encryptedContent, let text = EncryptionHelper.decrypt(data) else { return true }
+        guard let encrypted = EncryptionHelper.encryptRepeatably(Data(text.utf8)) else { return false }
+        if encrypted != data { encryptedContent = encrypted }
         return true
     }
 

@@ -31,18 +31,19 @@ class EncryptionHelper {
         }
     }
 
-    /// Encrypts image data. The nonce is derived from the key and the image, so the same image
+    /// Encrypts clipboard content. The nonce is derived from the key and the data, so the same data
     /// always gives the same bytes and duplicates can be found without decrypting the history.
-    static func encryptImage(_ data: Data) -> Data? {
+    static func encryptRepeatably(_ data: Data) -> Data? {
         guard let key = getOrCreateKey() else { return nil }
 
         do {
+            // Changing this label would stop already encrypted items from matching
             let nonceKey = HKDF<SHA256>.deriveKey(inputKeyMaterial: key, info: Data("clipso.image.nonce".utf8), outputByteCount: 32)
             let mac = HMAC<SHA256>.authenticationCode(for: data, using: nonceKey)
             let nonce = try AES.GCM.Nonce(data: Data(mac).prefix(12))
             return try AES.GCM.seal(data, using: key, nonce: nonce).combined
         } catch {
-            print("Image encryption failed: \(error)")
+            print("Encryption failed: \(error)")
             return nil
         }
     }
@@ -57,6 +58,8 @@ class EncryptionHelper {
             return nil
         }
     }
+
+    static var isKeyAvailable: Bool { getOrCreateKey() != nil }
 
     private static func getOrCreateKey() -> SymmetricKey? {
         if let keyData = loadKeyFromKeychain() {
