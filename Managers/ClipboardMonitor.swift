@@ -103,7 +103,12 @@ class ClipboardMonitor: ObservableObject {
             NSLog("Content not empty, checking for duplicates...")
 
             let fetchRequest: NSFetchRequest<ClipboardItemEntity> = ClipboardItemEntity.fetchRequest()
-            fetchRequest.predicate = NSPredicate(format: "content == %@", content)
+            // Images all share the placeholder content "Image", so compare their data instead
+            if let imageData = imageData {
+                fetchRequest.predicate = NSPredicate(format: "type == %d AND imageData == %@", itemType, imageData as NSData)
+            } else {
+                fetchRequest.predicate = NSPredicate(format: "type != 1 AND content == %@", content)
+            }
             fetchRequest.fetchLimit = 1
 
             do {
@@ -192,15 +197,16 @@ class ClipboardMonitor: ObservableObject {
     private func enforceItemLimit() {
         let fetchRequest: NSFetchRequest<ClipboardItemEntity> = ClipboardItemEntity.fetchRequest()
         fetchRequest.sortDescriptors = [NSSortDescriptor(keyPath: \ClipboardItemEntity.timestamp, ascending: false)]
+        // Fetch only the items over the limit; loading every stored image here is slow
+        fetchRequest.fetchOffset = settings.effectiveMaxItems
+        fetchRequest.includesPropertyValues = false
 
         do {
-            let items = try context.fetch(fetchRequest)
-            let maxItems = settings.effectiveMaxItems
-            if items.count > maxItems {
-                let itemsToDelete = items.suffix(from: maxItems)
-                for item in itemsToDelete {
-                    context.delete(item)
-                }
+            let itemsToDelete = try context.fetch(fetchRequest)
+            for item in itemsToDelete {
+                context.delete(item)
+            }
+            if !itemsToDelete.isEmpty {
                 PersistenceController.shared.save()
             }
         } catch {
