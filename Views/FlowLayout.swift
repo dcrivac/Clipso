@@ -125,7 +125,7 @@ struct ClipboardItemRow: View {
                         .frame(maxHeight: 100)
                         .cornerRadius(4)
 
-                    if let ocrText = item.ocrText, !ocrText.isEmpty {
+                    if let ocrText = item.displayOCRText, !ocrText.isEmpty {
                         Text("OCR: \(ocrText)")
                             .font(.caption)
                             .foregroundColor(.secondary)

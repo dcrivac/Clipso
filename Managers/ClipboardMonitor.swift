@@ -37,6 +37,7 @@ class ClipboardMonitor: ObservableObject {
 
             NSLog("✅ Timer created and scheduled")
             self.cleanupOldItems()
+            self.encryptExistingImages()
         }
     }
 
@@ -99,13 +100,25 @@ class ClipboardMonitor: ObservableObject {
             NSLog("⚠️ No supported content type found")
         }
 
+        // The same image encrypts to the same bytes, so this also finds encrypted duplicates
+        var storedImageData = imageData
+        if let plainData = imageData, settings.enableEncryption {
+            guard let encryptedData = EncryptionHelper.encryptImage(plainData) else {
+                NSLog("❌ Image not saved: encryption failed")
+                return
+            }
+            storedImageData = encryptedData
+        }
+
         if !content.isEmpty {
             NSLog("Content not empty, checking for duplicates...")
 
             let fetchRequest: NSFetchRequest<ClipboardItemEntity> = ClipboardItemEntity.fetchRequest()
             // Images all share the placeholder content "Image", so compare their data instead
-            if let imageData = imageData {
-                fetchRequest.predicate = NSPredicate(format: "type == %d AND imageData == %@", itemType, imageData as NSData)
+            if let imageData = imageData, let storedImageData = storedImageData {
+                fetchRequest.predicate = NSPredicate(
+                    format: "type == %d AND ((isEncrypted == NO AND imageData == %@) OR (isEncrypted == YES AND imageData == %@))",
+                    itemType, imageData as NSData, storedImageData as NSData)
             } else {
                 fetchRequest.predicate = NSPredicate(format: "type != 1 AND content == %@", content)
             }
@@ -121,7 +134,7 @@ class ClipboardMonitor: ObservableObject {
                     item.timestamp = Date()
                     item.type = itemType
                     item.category = category
-                    item.imageData = imageData
+                    item.imageData = storedImageData
                     item.isFavorite = false
                     item.accessCount = 0
                     item.contextScore = 0.5
@@ -143,7 +156,7 @@ class ClipboardMonitor: ObservableObject {
                         OCREngine.shared.extractText(from: img) { [weak self] extractedText in
                             DispatchQueue.main.async {
                                 if let text = extractedText {
-                                    item.ocrText = text
+                                    item.setOCRText(text)
                                     self?.context.perform {
                                         PersistenceController.shared.save()
                                     }
@@ -211,6 +224,56 @@ class ClipboardMonitor: ObservableObject {
             }
         } catch {
             print("Failed to enforce limit: \(error)")
+        }
+    }
+
+    /// Earlier versions left the image and its OCR text readable on items marked as encrypted.
+    /// Converts them once, one per run loop pass so a large history doesn't block the UI.
+    private func encryptExistingImages() {
+        let doneKey = "didEncryptExistingImages"
+        guard !UserDefaults.standard.bool(forKey: doneKey) else { return }
+
+        let fetchRequest = NSFetchRequest<NSManagedObjectID>(entityName: "ClipboardItemEntity")
+        fetchRequest.resultType = .managedObjectIDResultType
+        fetchRequest.predicate = NSPredicate(format: "type == 1 AND isEncrypted == YES")
+
+        do {
+            encryptImages(try context.fetch(fetchRequest)[...]) {
+                guard PersistenceController.shared.truncateWriteAheadLog() else {
+                    NSLog("⚠️ Old image data not cleared from the database log; will retry at next launch")
+                    return
+                }
+                UserDefaults.standard.set(true, forKey: doneKey)
+            }
+        } catch {
+            NSLog("❌ Failed to find images to encrypt: \(error.localizedDescription)")
+        }
+    }
+
+    private func encryptImages(_ ids: ArraySlice<NSManagedObjectID>, completion: @escaping () -> Void) {
+        guard let id = ids.first else {
+            completion()
+            return
+        }
+
+        // The item may have been deleted since the fetch
+        if let item = try? context.existingObject(with: id) as? ClipboardItemEntity {
+            guard item.encryptLegacyImage() else {
+                context.refresh(item, mergeChanges: false)
+                NSLog("❌ Existing images not encrypted; will retry at next launch")
+                return
+            }
+            do {
+                if context.hasChanges { try context.save() }
+            } catch {
+                context.refresh(item, mergeChanges: false)
+                NSLog("❌ Failed to save encrypted image: \(error.localizedDescription)")
+                return
+            }
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            self?.encryptImages(ids.dropFirst(), completion: completion)
         }
     }
 

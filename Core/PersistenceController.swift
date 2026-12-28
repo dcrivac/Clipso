@@ -1,5 +1,6 @@
 import Foundation
 import CoreData
+import SQLite3
 
 // MARK: - Core Data Persistence
 class PersistenceController {
@@ -39,6 +40,9 @@ class PersistenceController {
             container.persistentStoreDescriptions.first?.url = URL(fileURLWithPath: "/dev/null")
         }
 
+        // Overwrite deleted clipboard data instead of leaving it in the file's free space
+        container.persistentStoreDescriptions.first?.setValue("ON" as NSString, forPragmaNamed: "secure_delete")
+
         container.loadPersistentStores { description, error in
             if let error = error {
                 fatalError("Unable to load persistent stores: \(error)")
@@ -46,6 +50,23 @@ class PersistenceController {
         }
 
         container.viewContext.automaticallyMergesChangesFromParent = true
+    }
+
+    /// Empties SQLite's write-ahead log, which otherwise keeps old copies of changed rows.
+    @discardableResult
+    func truncateWriteAheadLog() -> Bool {
+        guard let url = container.persistentStoreCoordinator.persistentStores.first?.url else { return false }
+
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else { return false }
+        sqlite3_busy_timeout(db, 1000)
+
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(db, "PRAGMA wal_checkpoint(TRUNCATE)", -1, &statement, nil) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_ROW else { return false }
+        return sqlite3_column_int(statement, 0) == 0   // 1 means another connection blocked it
     }
 
     func save() {
