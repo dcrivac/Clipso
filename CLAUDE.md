@@ -165,19 +165,21 @@ icon in `ContentView` shows the same `SettingsView` in a popover.
 2. Content is read as string, PNG/TIFF image, or URL, in that order.
 3. Text is classified by `categorizeText()` — regex for link/email/phone/hex color, then a keyword
    scan for code, defaulting to `.text`.
-4. A fetch on `content == %@` rejects exact duplicates. This has two gaps: images are all stored with
-   `content = "Image"`, so an unencrypted image already in history makes later images look like
-   duplicates; and encrypted items have a nil `content`, so they never match.
-5. The entity is created; when `enableEncryption` is on, the plaintext goes to `encryptedContent` and
-   `content` is left nil.
-6. If OCR is enabled and the item is an image, `OCREngine` runs asynchronously and saves `ocrText`
-   when it finishes.
+4. A fetch rejects exact duplicates. Images are compared by `imageData`, because they all share the
+   placeholder content "Image"; everything else by `content`. Gap: encrypted text and URLs have a nil
+   `content`, so their duplicates are never caught.
+5. The entity is created; when `enableEncryption` is on, the plaintext goes to `encryptedContent`,
+   `content` is left nil, and `imageData` is encrypted. If encrypting an image fails, it isn't saved.
+6. If OCR is enabled and the item is an image, `OCREngine` runs asynchronously and stores the text
+   with `setOCRText()`, which encrypts it if the item is encrypted.
 7. If semantic search is enabled and the user has Pro, `EmbeddingProcessor.processNewItem` is
    dispatched to a background queue.
-8. `enforceItemLimit()` trims to `settings.effectiveMaxItems`.
+8. `enforceItemLimit()` trims to `settings.effectiveMaxItems`. It fetches only the items over the limit;
+   loading the whole history pulls in every image and takes seconds.
 
 `cleanupOldItems()` runs once at monitoring start and deletes anything older than
-`effectiveRetentionDays`.
+`effectiveRetentionDays`. `encryptExistingImages()` then converts images that earlier versions left
+readable on encrypted items; the `didEncryptExistingImages` default marks it done.
 
 ### Core Data
 
@@ -197,8 +199,14 @@ model files and no mapping model — added attributes must be optional or carry 
 lightweight migration succeeds for existing users.
 
 `Core/ClipboardItemEntity+Ext.swift` adds the accessors views should use: `clipboardCategory`,
-`displayContent` (transparently decrypts, falls back to `"[Encrypted]"`), and `displayImage`. Read
-`displayContent`, not `content`, anywhere an item is shown.
+`displayContent` (transparently decrypts, falls back to `"[Encrypted]"`), `displayImage`, and
+`displayOCRText`. Use these, not `content`, `imageData` or `ocrText`, anywhere an item is shown or searched.
+
+Encrypted images are told apart from plain ones by the missing PNG signature, and encrypted OCR text by
+its `enc:v1:` prefix. `EncryptionHelper.encryptImage` derives its nonce from the key and the image so
+that duplicates encrypt to the same bytes; a random nonce would break the duplicate check. The store
+runs with `secure_delete` on, and code that encrypts existing rows must also call
+`truncateWriteAheadLog()`, or old readable copies stay in the `-wal` file.
 
 ### AI layer (`AI/`)
 
