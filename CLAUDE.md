@@ -338,8 +338,9 @@ remove them, but don't add gratuitous new ones.
 Workflows in `.github/workflows/`:
 
 - **`test.yml`** ("Build") — the main gate for the app. Runs on pushes to `main`, `develop`, and
-  `claude/**`, and on PRs. Debug and Release on `macos-latest` only (older runners are no longer
-  available), plus `code-quality` and an `All Builds Passed` job for branch protection. No tests.
+  `claude/**`, and on PRs. Debug builds on `macos-15-intel` and Release on `macos-latest` (Apple
+  silicon), so a shortage of one runner type doesn't block both; plus `code-quality` and an
+  `All Builds Passed` job. A newer push cancels the older run. No tests.
 - **`license-worker.yml`** — tests, local migrations, and a dry-run bundle. It does not deploy.
 - **`backend.yml`** — migrations and jest against PostgreSQL, plus `npm audit` on production deps.
 - **`release.yml`** — on a `v*` tag, builds the DMG and ZIP and publishes the GitHub release. It signs
