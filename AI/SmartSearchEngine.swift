@@ -57,7 +57,7 @@ class SmartSearchEngine {
 
         for item in items {
             let content = item.displayContent.lowercased()
-            let ocrText = (item.ocrText ?? "").lowercased()
+            let ocrText = (item.displayOCRText ?? "").lowercased()
 
             var score = 0.0
             var matchedText: String?

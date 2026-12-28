@@ -43,7 +43,7 @@ struct ContentView: View {
             // Fallback to keyword search if semantic disabled
             filtered = filtered.filter { item in
                 let content = item.displayContent.localizedCaseInsensitiveContains(searchText)
-                let ocr = (item.ocrText ?? "").localizedCaseInsensitiveContains(searchText)
+                let ocr = (item.displayOCRText ?? "").localizedCaseInsensitiveContains(searchText)
                 return content || ocr
             }
         }
