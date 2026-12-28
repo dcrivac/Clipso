@@ -166,10 +166,9 @@ icon in `ContentView` shows the same `SettingsView` in a popover.
 3. Text is classified by `categorizeText()` — regex for link/email/phone/hex color, then a keyword
    scan for code, defaulting to `.text`.
 4. A fetch rejects exact duplicates. Images are compared by `imageData`, because they all share the
-   placeholder content "Image"; everything else by `content`. Gap: encrypted text and URLs have a nil
-   `content`, so their duplicates are never caught.
+   placeholder content "Image"; everything else by `content`, or by `encryptedContent` for encrypted items.
 5. The entity is created; when `enableEncryption` is on, the plaintext goes to `encryptedContent`,
-   `content` is left nil, and `imageData` is encrypted. If encrypting an image fails, it isn't saved.
+   `content` is left nil, and `imageData` is encrypted. If encryption fails, the item isn't saved.
 6. If OCR is enabled and the item is an image, `OCREngine` runs asynchronously and stores the text
    with `setOCRText()`, which encrypts it if the item is encrypted.
 7. If semantic search is enabled and the user has Pro, `EmbeddingProcessor.processNewItem` is
@@ -179,7 +178,8 @@ icon in `ContentView` shows the same `SettingsView` in a popover.
 
 `cleanupOldItems()` runs once at monitoring start and deletes anything older than
 `effectiveRetentionDays`. `encryptExistingImages()` then converts images that earlier versions left
-readable on encrypted items; the `didEncryptExistingImages` default marks it done.
+readable on encrypted items, and `convertExistingEncryptedText()` re-encrypts older text so duplicates
+match. Each runs once, marked by the `didEncryptExistingImages` and `didConvertEncryptedText` defaults.
 
 ### Core Data
 
@@ -203,8 +203,9 @@ lightweight migration succeeds for existing users.
 `displayOCRText`. Use these, not `content`, `imageData` or `ocrText`, anywhere an item is shown or searched.
 
 Encrypted images are told apart from plain ones by the missing PNG signature, and encrypted OCR text by
-its `enc:v1:` prefix. `EncryptionHelper.encryptImage` derives its nonce from the key and the image so
-that duplicates encrypt to the same bytes; a random nonce would break the duplicate check. The store
+its `enc:v1:` prefix. Clipboard content is encrypted with `EncryptionHelper.encryptRepeatably`, which
+derives its nonce from the key and the data so that duplicates encrypt to the same bytes; a random
+nonce (as in `encrypt`, used for OCR text) would break the duplicate check. The store
 runs with `secure_delete` on, and code that encrypts existing rows must also call
 `truncateWriteAheadLog()`, or old readable copies stay in the `-wal` file.
 

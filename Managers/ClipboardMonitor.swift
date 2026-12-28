@@ -38,6 +38,7 @@ class ClipboardMonitor: ObservableObject {
             NSLog("✅ Timer created and scheduled")
             self.cleanupOldItems()
             self.encryptExistingImages()
+            self.convertExistingEncryptedText()
         }
     }
 
@@ -100,14 +101,18 @@ class ClipboardMonitor: ObservableObject {
             NSLog("⚠️ No supported content type found")
         }
 
-        // The same image encrypts to the same bytes, so this also finds encrypted duplicates
+        // The same data encrypts to the same bytes, so these also find encrypted duplicates
         var storedImageData = imageData
-        if let plainData = imageData, settings.enableEncryption {
-            guard let encryptedData = EncryptionHelper.encryptImage(plainData) else {
-                NSLog("❌ Image not saved: encryption failed")
+        var encryptedContent: Data?
+        if settings.enableEncryption, !content.isEmpty {
+            encryptedContent = EncryptionHelper.encryptRepeatably(Data(content.utf8))
+            if let plainData = imageData {
+                storedImageData = EncryptionHelper.encryptRepeatably(plainData)
+            }
+            guard encryptedContent != nil, (storedImageData == nil) == (imageData == nil) else {
+                NSLog("❌ Item not saved: encryption failed")
                 return
             }
-            storedImageData = encryptedData
         }
 
         if !content.isEmpty {
@@ -119,6 +124,10 @@ class ClipboardMonitor: ObservableObject {
                 fetchRequest.predicate = NSPredicate(
                     format: "type == %d AND ((isEncrypted == NO AND imageData == %@) OR (isEncrypted == YES AND imageData == %@))",
                     itemType, imageData as NSData, storedImageData as NSData)
+            } else if let encryptedContent = encryptedContent {
+                fetchRequest.predicate = NSPredicate(
+                    format: "type != 1 AND (content == %@ OR (isEncrypted == YES AND encryptedContent == %@))",
+                    content, encryptedContent as NSData)
             } else {
                 fetchRequest.predicate = NSPredicate(format: "type != 1 AND content == %@", content)
             }
@@ -139,8 +148,8 @@ class ClipboardMonitor: ObservableObject {
                     item.accessCount = 0
                     item.contextScore = 0.5
 
-                    if settings.enableEncryption {
-                        item.encryptedContent = EncryptionHelper.encrypt(content)
+                    if let encryptedContent = encryptedContent {
+                        item.encryptedContent = encryptedContent
                         item.isEncrypted = true
                     } else {
                         item.content = content
@@ -238,7 +247,7 @@ class ClipboardMonitor: ObservableObject {
         fetchRequest.predicate = NSPredicate(format: "type == 1 AND isEncrypted == YES")
 
         do {
-            encryptImages(try context.fetch(fetchRequest)[...]) {
+            convertItems(try context.fetch(fetchRequest)[...], using: { $0.encryptLegacyImage() }) {
                 guard PersistenceController.shared.truncateWriteAheadLog() else {
                     NSLog("⚠️ Old image data not cleared from the database log; will retry at next launch")
                     return
@@ -250,7 +259,27 @@ class ClipboardMonitor: ObservableObject {
         }
     }
 
-    private func encryptImages(_ ids: ArraySlice<NSManagedObjectID>, completion: @escaping () -> Void) {
+    /// Lets duplicate checks match encrypted text saved by earlier versions. Runs once.
+    private func convertExistingEncryptedText() {
+        let doneKey = "didConvertEncryptedText"
+        guard !UserDefaults.standard.bool(forKey: doneKey) else { return }
+
+        let fetchRequest = NSFetchRequest<NSManagedObjectID>(entityName: "ClipboardItemEntity")
+        fetchRequest.resultType = .managedObjectIDResultType
+        fetchRequest.predicate = NSPredicate(format: "type != 1 AND isEncrypted == YES")
+
+        do {
+            convertItems(try context.fetch(fetchRequest)[...], using: { $0.makeEncryptedTextRepeatable() }) {
+                UserDefaults.standard.set(true, forKey: doneKey)
+            }
+        } catch {
+            NSLog("❌ Failed to find encrypted text to convert: \(error.localizedDescription)")
+        }
+    }
+
+    /// Converts and saves one item per run loop pass. Stops without calling `completion` on failure.
+    private func convertItems(_ ids: ArraySlice<NSManagedObjectID>, using convert: @escaping (ClipboardItemEntity) -> Bool,
+                              completion: @escaping () -> Void) {
         guard let id = ids.first else {
             completion()
             return
@@ -258,22 +287,22 @@ class ClipboardMonitor: ObservableObject {
 
         // The item may have been deleted since the fetch
         if let item = try? context.existingObject(with: id) as? ClipboardItemEntity {
-            guard item.encryptLegacyImage() else {
+            guard convert(item) else {
                 context.refresh(item, mergeChanges: false)
-                NSLog("❌ Existing images not encrypted; will retry at next launch")
+                NSLog("❌ Existing items not converted; will retry at next launch")
                 return
             }
             do {
                 if context.hasChanges { try context.save() }
             } catch {
                 context.refresh(item, mergeChanges: false)
-                NSLog("❌ Failed to save encrypted image: \(error.localizedDescription)")
+                NSLog("❌ Failed to save converted item: \(error.localizedDescription)")
                 return
             }
         }
 
         DispatchQueue.main.async { [weak self] in
-            self?.encryptImages(ids.dropFirst(), completion: completion)
+            self?.convertItems(ids.dropFirst(), using: convert, completion: completion)
         }
     }
 
