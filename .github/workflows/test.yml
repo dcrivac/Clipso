@@ -7,6 +7,11 @@ on:
     branches: [ main, develop ]
   workflow_dispatch:
 
+# A newer push to the same branch or PR replaces the older run, freeing its Mac runners
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   # Main build job using matrix strategy for efficiency
   test:
@@ -15,12 +20,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Only macos-latest: GitHub retired the macos-13 runner (Dec 2025) and
-        # now rejects macos-14 ("configuration 'macos-14-arm64-us-default' is
-        # not supported"), which cancels the job and fails All Builds Passed.
-        os: [macos-latest]
-        # Test both Debug and Release configurations
-        configuration: [Debug, Release]
+        # One Intel and one Apple silicon runner, so the two builds don't wait
+        # on the same pool. Older images (macos-13, macos-14) are rejected,
+        # which cancels the job and fails All Builds Passed.
+        include:
+          - os: macos-15-intel
+            configuration: Debug
+          - os: macos-latest
+            configuration: Release
 
     steps:
       - name: Checkout code
@@ -75,7 +82,7 @@ jobs:
 
       # Check for warnings (Debug builds only)
       - name: Check Build Warnings
-        if: matrix.configuration == 'Debug' && matrix.os == 'macos-latest'
+        if: matrix.configuration == 'Debug'
         run: |
           echo "=== Checking for warnings ==="
           if grep -i "warning:" build.log; then
@@ -84,9 +91,9 @@ jobs:
             echo "✅ No warnings found"
           fi
 
-      # Upload build logs (Debug + latest macOS only)
+      # Upload build logs (Debug only)
       - name: Upload Build Logs
-        if: always() && matrix.configuration == 'Debug' && matrix.os == 'macos-latest'
+        if: always() && matrix.configuration == 'Debug'
         uses: actions/upload-artifact@v4
         with:
           name: build-logs-${{ matrix.os }}-${{ matrix.configuration }}
@@ -95,9 +102,9 @@ jobs:
             build.log
           retention-days: 7
 
-      # Upload Release build (Release + latest macOS only)
+      # Upload Release build (Release only)
       - name: Upload Release Build
-        if: success() && matrix.configuration == 'Release' && matrix.os == 'macos-latest'
+        if: success() && matrix.configuration == 'Release'
         uses: actions/upload-artifact@v4
         with:
           name: clipso-app-${{ matrix.os }}
@@ -107,7 +114,7 @@ jobs:
   # Separate lightweight job for code quality checks
   code-quality:
     name: Code Quality Checks
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout code
